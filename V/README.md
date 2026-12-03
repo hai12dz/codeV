@@ -110,8 +110,19 @@ Mỗi lần chỉnh, tool in số mới ra console, đổi tiêu đề cửa s�
 Cách tìm nhanh nhất:
 
 1. Bắt đầu từ mặc định 700 ms (dư, nhưng chắc chắn ăn).
-2. Chém thử, bấm `NUMMINUS` dần cho tới khi **thỉnh thoảng** V không ăn.
-3. Bấm `NUMPLUS` lại 2 nấc (~20 ms ≈ 1 frame). Đó là số của bạn.
+2. Chém thử, bấm `NUMMINUS` dần cho tới khi **thỉnh thoảng hỏng**.
+3. Bấm `NUMPLUS` lại 2 nấc. Đó là số của bạn.
+
+Đặt `delay_step_ms` ≈ 1 frame ở fps của bạn (60 fps → 15, 144 fps → 7, 200 fps → 5): bước to hơn 1 frame thì không chạm được điểm tối ưu, nhỏ hơn thì game không phân biệt được. Ranh giới rất hẹp: ở 200 fps, đặt đúng bằng khoảnh khắc dao trúng thì 53 % lần V cắt mất sát thương, +3 ms còn 9.6 %, +6 ms là 0 %.
+
+"Hỏng" có hai kiểu, và kiểu thứ hai dễ bị bỏ qua:
+
+- **V không ra:** game nuốt V vì nhát chém chưa xong. Dễ thấy.
+- **V vẫn ra nhưng cắt ngang nhát chém trước khi lưỡi dao trúng:** nhát chém lúc chết lúc không. Nếu game này cho V cắt ngang nhát chém thì phải tune theo kiểu này: chém một mục tiêu đứng yên, 10 lần phải chết cả 10. Chỉ nhìn V có ra hay không thì sẽ hạ `delay_ms` quá tay.
+
+**Tune ở tầm xa nhất dao còn với tới, không phải đứng sát.** Đứng gần thì lưỡi dao chạm mục tiêu ngay đầu nhát vung (trúng sớm). Đứng xa thì chỉ mũi dao ở cuối nhát vung mới với tới (trúng muộn), nên V dễ cắt mất. `delay_ms` tune ở tầm xa đúng cho mọi tầm gần hơn; tune ở gần thì ra xa sẽ lúc chết lúc không. Tìm tầm xa nhất bằng cách `F8` tắt tool, lùi tới khi bắt đầu trượt, rồi tiến lên một bước.
+
+So sánh nhanh: `F8` tắt tool rồi chém đơn vài lần. Tắt tool mà chết đều, bật tool lên lại lúc chết lúc không, thì `delay_ms` đang quá ngắn. Tắt tool mà vẫn lúc chết lúc không thì do game (trúng đầu/thân, tầm với, ping, giáp), không phải do tool.
 
 Laptop không có bàn phím số thì đổi `delay_up_key` / `delay_down_key` sang `PAGEUP` / `PAGEDOWN` hoặc `F9` / `F10`.
 
@@ -329,6 +340,7 @@ Hai tool không giẫm chân nhau:
 | In `V +700.0 ms` đều đặn, V **thỉnh thoảng** không ăn | `delay_ms` sát quá, rơi vào frame cuối nhát chém | `NUMPLUS` 2 nấc (+1 frame) |
 | In `V +700.0 ms` đều đặn, V **không bao giờ** ăn | `delay_ms` ngắn hơn nhát chém, hoặc game cần giữ V lâu hơn | Tăng `delay_ms` mạnh tay (1000) cho chắc ăn rồi hạ dần; thử `hold_ms = 80` |
 | Vẫn không | Game đọc scancode hay virtual-key? | `send_mode = scancode` → `vk` → `both` |
+| V vẫn ra đều, nhưng **nhát chém lúc chết lúc không** (click đơn) | V cắt ngang nhát chém trước khi lưỡi dao trúng: `delay_ms` quá ngắn | `F8` tắt tool so sánh. Tắt mà chết đều thì `NUMPLUS` tăng tới khi 10/10 lần chết, cộng thêm 1–2 nấc |
 | `chain` bật, in `chem tiep: tool click` nhưng **thỉnh thoảng** không chém tiếp, V đến lẻ | Click của tool rơi vào lúc V còn chạy, game bỏ qua | `NUMSTAR` tăng `next_ms` 2 nấc |
 | `chain` bật, **không bao giờ** chém tiếp dù `next_ms` đã rất dài | Game bỏ qua click chuột do phần mềm sinh ra | Tool ngoài không qua được → `chain = off` |
 | In `huy chem tiep: con tro chuot dang o ngoai cua so game` | Con trỏ không nằm trên cửa sổ game, click sẽ rơi chỗ khác | Chơi fullscreen, hoặc giữ con trỏ trong cửa sổ game |
