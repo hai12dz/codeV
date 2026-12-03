@@ -186,7 +186,7 @@ Console ghi `[nhat dau: delay_first_ms]` hay `[nhat noi: delay_ms]` sau mỗi V,
 
 - `auto_mode = toggle` (mặc định): ấn F để bật, ấn lại để tắt. Tắt thì xong vòng đang chạy là dừng.
 - `auto_mode = hold`: giữ F thì chạy, buông là dừng sau vòng đang chạy.
-- **Giữ chuột phải lúc AUTO đang chạy = như không có tool.** Chuột phải vào game ngay, game nhận đúng cú giữ của bạn. Còn giữ thì tool không bấm V, không click; nhát AUTO đang chém dở lúc bạn nhấn cũng bỏ V, vì V sẽ cắt ngang cú giữ. Buông ra là AUTO chạy tiếp: chờ `next_ms` rồi tool click, nhát đó tính là nhát đầu (`delay_first_ms`). Click nhanh cũng vào game ngay; click rơi đúng lúc tool sắp V hoặc sắp click thì tool nhường y như khi giữ, buông là chạy tiếp.
+- **Giữ chuột phải lúc AUTO đang chạy = như không có tool.** Chuột phải vào game ngay, game nhận đúng cú giữ của bạn. Còn giữ thì tool không bấm V, không click; nhát AUTO đang chém dở lúc bạn nhấn cũng bỏ V, vì V sẽ cắt ngang cú giữ. Buông ra là AUTO chạy tiếp ngay: tool click lại sau `hold_ms` (10 ms = 2 frame ở 200 fps), nhát đó tính là nhát đầu (`delay_first_ms`). 10 ms là vừa đủ để game thấy bạn đã nhả; nhấn lại sát hơn thì lần nhả và lần nhấn rơi vào cùng một frame, game thấy chuột phải giữ liền một mạch và bỏ qua cú click. Click nhanh cũng vào game ngay; click rơi đúng lúc tool sắp V hoặc sắp click thì tool nhường y như khi giữ, buông là chạy tiếp.
 - Tự tắt khi: tắt tool (`F8`), rời cửa sổ game, con trỏ ra ngoài cửa sổ game. Quay lại game không tự chạy tiếp.
 - F bị nuốt khi tool BẬT, nên việc F vốn làm trong game không ra; `F8` tắt tool khi cần.
 
@@ -304,7 +304,7 @@ Cầm súng, chuột phải là ngắm. Tool vẫn bấm V sau mỗi lần ngắ
  [14] auto_key = F: tu MOUSE2 -> V -> MOUSE2...
      toggle: an -> tool click ngay (+0.02 ms), 2.5 vong sau an lai -> xong vong do dung (3 vong) | hold: giu 2.5 vong -> 3 vong  -> DUNG
  [15] AUTO dang chay + MOUSE2 that: nhu khong co tool
-     click nhanh -> AUTO van V +550.00 | giu truoc V: bo V, khong click | giu sau V: khong click | nhan luc tool dang click: tool khong nha | buong -> tool click +50.00, V +550.00 (nhat dau) | khong nuot  -> DUNG
+     click nhanh -> AUTO van V +550.00 | giu truoc V: bo V, khong click | giu sau V: khong click | nhan luc tool dang click: tool khong nha | buong -> tool click ngay +10.00 (hold_ms), V +550.00 (nhat dau) | khong nuot  -> DUNG
 ```
 
 Sai số của tool dưới 1 ms. Sai số còn lại (±1 frame) nằm ở game, xem mục 2.
@@ -354,7 +354,7 @@ Hai tool không giẫm chân nhau:
 | `v_button` | Nút này = gõ phím V khi tool BẬT (vd `MOUSE1` = chuột trái), tách biệt với V tự động. `NONE` = không đổi. Mục 5. |
 | `v_button_ms` | Mỗi cú V của `v_button` dài bao lâu. Mặc định 40. |
 | `emit_key` | Phím bấm ra. Mặc định `V`. |
-| `hold_ms` | Giữ V bao lâu. Phải > 1 frame. Mặc định 50. |
+| `hold_ms` | Giữ V bao lâu. Phải > 1 frame. Mặc định 50. Cũng là độ dài cú click chuột phải của tool, và khe từ lúc bạn buông chuột phải tới lúc AUTO click lại. |
 | `press_count`, `press_gap_ms` | Bấm V mấy lần, nghỉ giữa các lần. Khoảng nghỉ cũng phải > 1 frame. |
 | `send_mode` | `scancode` / `vk` / `both`. Thử lần lượt nếu game không nhận V. |
 | `toggle_key`, `start_armed` | Phím bật/tắt, và trạng thái lúc mở tool. |
