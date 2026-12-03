@@ -153,7 +153,7 @@ Với `chain = off`, tool chỉ lo V. Cú chuột phải kế tiếp là việc 
 
 ```
 t = 0                      bạn click (đi thẳng vào game)     -> chém
-t = 0 .. hết vòng          bạn click thêm: tool NUỐT và NHỚ   (game không thấy)
+t = 0 .. hết vòng          bạn click thêm: tool NHỚ lại       (vào game ngay hay không: click_through)
 t = delay_ms               tool bấm V
 t = delay_ms + next_ms     tool tự click chuột phải          -> chém tiếp, vòng mới
                            (chỉ khi bạn đã click trong vòng vừa rồi)
@@ -162,8 +162,15 @@ t = delay_ms + next_ms     tool tự click chuột phải          -> chém ti�
 - Click **một lần**, lúc nào cũng được, trong khi đang chém hay chờ V. Spam vẫn chạy, chỉ là không cần nữa.
 - Mốc V của vòng sau tính từ cú click **của tool**, nên không bao giờ lệch như khi spam.
 - Trong vòng không click gì thì hết vòng là dừng, như cũ.
-- **Vì sao phải nuốt:** game đang chém mà nhận thêm chuột phải có thể bắt đầu lại hoặc cắt ngang nhát đang chém. Để click lọt vào game thì click hai cái sát nhau sẽ làm nhát đầu lúc được lúc không (V của tool tới theo lịch nhát cũ, cắt nhát mới). Nuốt thì game chỉ thấy đúng một cú bấm mỗi vòng.
-- **Giữ thì giữ, click thì click.** Tới mốc chém tiếp mà bạn **vẫn đang giữ**, tool nhấn chuột phải và **giữ theo bạn**: bạn nhả lúc nào tool nhả lúc đó (tối thiểu `hold_ms`). Chỉ click thì tool click `hold_ms`. Nhấn lúc rảnh thì chuột phải vào thẳng game. Cú giữ bắt đầu trong lúc chém chỉ tới game ở mốc `V + next_ms`; muốn nó tới sớm thì tune `next_ms` sát.
+- **`click_through`** quyết định cú chuột phải bạn bấm trong lúc vòng chạy có vào game ngay không:
+
+  | | `true` (mặc định) | `false` |
+  |---|---|---|
+  | Click | Vào game ngay (game đang chém thì bỏ qua), tool click lại đúng mốc | Tool nuốt, tới mốc click thay |
+  | **Giữ** | **Game thấy giữ ngay lập tức** | Chỉ tới game ở mốc `V + next_ms`, rồi tool giữ theo tới khi bạn nhả |
+  | Dùng khi | Muốn giữ chuột phải nhạy ngay | Thấy click thứ hai làm hỏng nhát đang chém (game bắt đầu lại / cắt ngang khi nhận thêm chuột phải) |
+
+  Nhấn lúc rảnh thì cả hai kiểu đều vào thẳng game.
 
 **Nhát mở đầu và nhát nối chờ V khác nhau** (`delay_first_ms`). Nhát do chính bạn click (nhát mở đầu) thường cần lâu hơn mới trúng so với nhát do tool click chém tiếp: bắt đầu từ tư thế đứng yên, và lúc đó bạn thường còn đứng xa, trong khi nhát trước đã kéo bạn lại gần. Một `delay_ms` chung thì hoặc nhát đầu bị V cắt mất dame, hoặc mọi nhát nối chậm vô ích. Nên:
 
@@ -197,7 +204,7 @@ Giảm dần tới khi **thỉnh thoảng** không chém tiếp được (V đ�
 
 Lưu ý:
 
-- Trong lúc một vòng đang chạy, tool **nuốt** chuột phải của bạn (cả `buffer` lẫn `hold`). Cầm súng thì tắt tool (`F8` / `arm_keys`), không thì ngắm bị nuốt.
+- `hold`, hoặc `buffer` với `click_through = false`: trong lúc vòng chạy tool **nuốt** chuột phải của bạn. Cầm súng thì tắt tool (`F8` / `arm_keys`), không thì ngắm bị nuốt.
 - Click của tool rơi vào cửa sổ **dưới con trỏ**. Game FPS khoá con trỏ trong cửa sổ nên luôn đúng; con trỏ đang ở ngoài cửa sổ game thì tool không click và in `huy chem tiep`.
 - Cần hook (mặc định). Nếu tool phải đọc chuột bằng polling, nó tự tắt chain và báo ra.
 
@@ -280,8 +287,10 @@ Cầm súng, chuột phải là ngắm. Tool vẫn bấm V sau mỗi lần ngắ
      2 vong, V vong 2 bo (ban da bam), xong vong 2 thi dung du van giu  -> DUNG
  [10] chain = buffer: hai click MOUSE2 sat nhau, roi giu qua moc chem tiep
      click thu hai bi nuot (nhat dau khong bi cat) | giu -> tool nhan va giu 151 ms, nha cung luc ban (+0.57 ms) | nha ngay sau moc -> tool van giu 35.2 ms | chi click -> click 20.8 ms  -> DUNG
- [11] delay_first_ms = 640, delay_ms = 600: click roi click them 1 lan
-     nhat ban click: V +640.00 | nhat tool click: V +600.00  -> DUNG
+ [11] delay_first_ms = 650, delay_ms = 600: click roi click them 1 lan
+     nhat ban click: V +650.00 | nhat tool click: V +600.00  -> DUNG
+ [12] chain = buffer, click_through = true: click roi GIU MOUSE2 ngay
+     giu -> vao game ngay (khong nuot), tool khong chen click | chi click -> vao game ngay, tool click lai dung moc, 10.4 ms  -> DUNG
 ```
 
 Sai số của tool dưới 1 ms. Sai số còn lại (±1 frame) nằm ở game, xem mục 2.
@@ -320,6 +329,7 @@ Hai tool không giẫm chân nhau:
 | `trigger_key` | Nút bắt đầu đếm giờ. `MOUSE2` = chuột phải. Nhận `MOUSE1..5` hoặc phím. |
 | `start_from` | `down` = từ lúc nhấn, `up` = từ lúc nhả. Mục 5. |
 | `delay_ms` | **Thông số chính.** Chờ bao lâu rồi mới bấm V. = thời gian chém + ~1 frame. |
+| `click_through` | `buffer`: `true` = chuột phải trong lúc vòng chạy vào game ngay (giữ là giữ ngay); `false` = tool nuốt tới mốc chém tiếp. Mục 5. |
 | `delay_first_ms` | `chain` bật: chờ bao lâu rồi bấm V cho nhát **bạn** click (mở đầu). `0` = dùng `delay_ms`. `NUM9` / `NUM6`. Mục 5. |
 | `reclick` | `restart` / `ignore`. Chỉ khi `chain = off`. Mục 5. |
 | `chain` | `off` / `buffer` / `hold`: ai lo cú click chém tiếp. Mục 5. |
