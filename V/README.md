@@ -186,6 +186,7 @@ Console ghi `[nhat dau: delay_first_ms]` hay `[nhat noi: delay_ms]` sau mỗi V,
 
 - `auto_mode = toggle` (mặc định): ấn F để bật, ấn lại để tắt. Tắt thì xong vòng đang chạy là dừng.
 - `auto_mode = hold`: giữ F thì chạy, buông là dừng sau vòng đang chạy.
+- **Giữ chuột phải lúc AUTO đang chạy = như không có tool.** Chuột phải vào game ngay, game nhận đúng cú giữ của bạn. Còn giữ thì tool không bấm V, không click; nhát AUTO đang chém dở lúc bạn nhấn cũng bỏ V, vì V sẽ cắt ngang cú giữ. Buông ra là AUTO chạy tiếp: chờ `next_ms` rồi tool click, nhát đó tính là nhát đầu (`delay_first_ms`). Click nhanh cũng vào game ngay; click rơi đúng lúc tool sắp V hoặc sắp click thì tool nhường y như khi giữ, buông là chạy tiếp.
 - Tự tắt khi: tắt tool (`F8`), rời cửa sổ game, con trỏ ra ngoài cửa sổ game. Quay lại game không tự chạy tiếp.
 - F bị nuốt khi tool BẬT, nên việc F vốn làm trong game không ra; `F8` tắt tool khi cần.
 
@@ -259,6 +260,7 @@ Cầm súng, chuột phải là ngắm. Tool vẫn bấm V sau mỗi lần ngắ
 - **Chữ ký riêng** trong `dwExtraInfo`, khác BhopAssist — chạy hai tool cùng lúc vẫn phân biệt được input của nhau. Click chém tiếp của chain cũng mang chữ ký này, nên tool không tự kích hoạt chính nó.
 - **Chain: lần nhả luôn theo lần nhấn.** Nhấn bị nuốt thì nhả cũng bị nuốt; nhấn đã vào game thì nhả cũng vào game. Game không bao giờ thấy một lần nhả lẻ loi.
 - **V có hai người bấm (tool và bạn qua `v_button`) mà không giẫm nhau.** V chỉ được nhấn xuống khi chưa ai giữ, chỉ được nhả khi không còn ai giữ. Nhờ vậy cú chạm V của bạn không cắt ngắn V của tool xuống dưới 1 frame, và ngược lại.
+- **Tool không bao giờ nhả chuột phải khi tay bạn đang giữ.** Bạn nhấn đúng lúc tool đang giữ chuột phải của cú click chém tiếp (`hold_ms`) thì tool không nhả nữa, vì nhả lúc đó là game thấy nhả trong khi tay bạn còn giữ. Bạn nhả thì game thấy nhả.
 - **Chuột phải tool giữ theo bạn không bao giờ kẹt.** Mọi lần nhả đi qua một chỗ, gọi lần hai không làm gì. Bạn nhả đúng lúc tool đang nhấn xuống thì thread bắn nhả sau khi nhấn xong, không bao giờ nhả trước khi nhấn. Hook lỡ mất lần nhả (UAC, khoá màn hình) thì lần nhấn kế tiếp nhả ra trước; thoát (`F12`, Ctrl+C) cũng nhả.
 - **`v_button`: cú chạm V tự nhả sau `hold_ms`**, không phụ thuộc lúc bạn nhả nút, nên V không bao giờ bị kẹt kể cả khi tắt tool hay alt-tab giữa chừng. Lần nhả nút luôn theo lần nhấn: nhấn đã bị nuốt thì nhả cũng bị nuốt.
 - **V của tool và V của `v_button` đều mang chữ ký**, nên hook không bao giờ tưởng đó là click hay phím của bạn.
@@ -301,6 +303,8 @@ Cầm súng, chuột phải là ngắm. Tool vẫn bấm V sau mỗi lần ngắ
      tool TAT: F de qua | tool BAT: F bi nuot, tool bam MOUSE2 thay (2 lan xuong/nha) | V +510.00, F them luc chem -> van chem tiep  -> DUNG
  [14] auto_key = F: tu MOUSE2 -> V -> MOUSE2...
      toggle: an -> tool click ngay (+0.02 ms), 2.5 vong sau an lai -> xong vong do dung (3 vong) | hold: giu 2.5 vong -> 3 vong  -> DUNG
+ [15] AUTO dang chay + MOUSE2 that: nhu khong co tool
+     click nhanh -> AUTO van V +550.00 | giu truoc V: bo V, khong click | giu sau V: khong click | nhan luc tool dang click: tool khong nha | buong -> tool click +50.00, V +550.00 (nhat dau) | khong nuot  -> DUNG
 ```
 
 Sai số của tool dưới 1 ms. Sai số còn lại (±1 frame) nằm ở game, xem mục 2.
@@ -338,7 +342,7 @@ Hai tool không giẫm chân nhau:
 |---|---|
 | `trigger_key` | Nút bắt đầu đếm giờ. `MOUSE2` = chuột phải. Nhận `MOUSE1..5` hoặc phím. |
 | `trigger_button` | Phím này = `trigger_key` khi tool BẬT (vd `F` = chuột phải): nhấn = click, giữ = giữ. `NONE` = tắt. Mục 5. |
-| `auto_key`, `auto_mode` | Phím AUTO: tool tự chém → V → chém… `toggle` = ấn bật/ấn tắt, `hold` = giữ thì chạy. `NONE` = tắt. Mục 5. |
+| `auto_key`, `auto_mode` | Phím AUTO: tool tự chém → V → chém… `toggle` = ấn bật/ấn tắt, `hold` = giữ thì chạy. Giữ chuột phải lúc AUTO = như không có tool, buông là chạy tiếp. `NONE` = tắt. Mục 5. |
 | `start_from` | `down` = từ lúc nhấn, `up` = từ lúc nhả. Mục 5. |
 | `delay_ms` | **Thông số chính.** Chờ bao lâu rồi mới bấm V. = thời gian chém + ~1 frame. |
 | `click_through` | `buffer`: `true` = chuột phải trong lúc vòng chạy vào game ngay (giữ là giữ ngay); `false` = tool nuốt tới mốc chém tiếp. Mục 5. |
