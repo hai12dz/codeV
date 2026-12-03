@@ -142,7 +142,7 @@ Với `chain = off`, tool chỉ lo V. Cú chuột phải kế tiếp là việc 
 
 ```
 t = 0                      bạn click (đi thẳng vào game)     -> chém
-t = 0 .. hết vòng          bạn click thêm: vẫn vào game ngay, tool NHỚ lại
+t = 0 .. hết vòng          bạn click thêm: tool NUỐT và NHỚ   (game không thấy)
 t = delay_ms               tool bấm V
 t = delay_ms + next_ms     tool tự click chuột phải          -> chém tiếp, vòng mới
                            (chỉ khi bạn đã click trong vòng vừa rồi)
@@ -151,7 +151,8 @@ t = delay_ms + next_ms     tool tự click chuột phải          -> chém ti�
 - Click **một lần**, lúc nào cũng được, trong khi đang chém hay chờ V. Spam vẫn chạy, chỉ là không cần nữa.
 - Mốc V của vòng sau tính từ cú click **của tool**, nên không bao giờ lệch như khi spam.
 - Trong vòng không click gì thì hết vòng là dừng, như cũ.
-- **Chuột phải không bao giờ bị giữ lại.** Nó luôn vào game ngay lúc bạn nhấn, nên **giữ là game thấy giữ ngay**. Tới mốc chém tiếp mà bạn **vẫn đang giữ** thì game đã có cú giữ thật, tool không chen click nào. Chỉ khi bạn đã nhả (tức là click) thì tool mới click lại đúng mốc.
+- **Vì sao phải nuốt:** game đang chém mà nhận thêm chuột phải có thể bắt đầu lại hoặc cắt ngang nhát đang chém. Để click lọt vào game thì click hai cái sát nhau sẽ làm nhát đầu lúc được lúc không (V của tool tới theo lịch nhát cũ, cắt nhát mới). Nuốt thì game chỉ thấy đúng một cú bấm mỗi vòng.
+- **Giữ thì giữ, click thì click.** Tới mốc chém tiếp mà bạn **vẫn đang giữ**, tool nhấn chuột phải và **giữ theo bạn**: bạn nhả lúc nào tool nhả lúc đó (tối thiểu `hold_ms`). Chỉ click thì tool click `hold_ms`. Nhấn lúc rảnh thì chuột phải vào thẳng game. Cú giữ bắt đầu trong lúc chém chỉ tới game ở mốc `V + next_ms`; muốn nó tới sớm thì tune `next_ms` sát.
 
 `chain = hold` thêm một điều: **giữ** chuột phải là chém liên tục, buông tay thì xong vòng đang chạy rồi dừng. Ở chế độ này game chỉ thấy click của tool, kể cả cú đầu.
 
@@ -177,14 +178,13 @@ Giảm dần tới khi **thỉnh thoảng** không chém tiếp được (V đ�
 
 Lưu ý:
 
-- Click trong vòng vẫn vào game, nhưng game đang bận chém nên bỏ qua; vì vậy tool mới click lại ở mốc. Đặt `next_ms` dài hơn cần thiết thì click của bạn ngay sau V có thể đã được game nhận trước mốc, rồi V nhát đó đến trễ. Tune `next_ms` sát (bảng trên) là hết.
-- `hold` khác: tool **nuốt** chuột phải của bạn trong lúc vòng chạy. Cầm súng thì tắt tool (`F8` / `arm_keys`), không thì ngắm bị nuốt.
+- Trong lúc một vòng đang chạy, tool **nuốt** chuột phải của bạn (cả `buffer` lẫn `hold`). Cầm súng thì tắt tool (`F8` / `arm_keys`), không thì ngắm bị nuốt.
 - Click của tool rơi vào cửa sổ **dưới con trỏ**. Game FPS khoá con trỏ trong cửa sổ nên luôn đúng; con trỏ đang ở ngoài cửa sổ game thì tool không click và in `huy chem tiep`.
 - Cần hook (mặc định). Nếu tool phải đọc chuột bằng polling, nó tự tắt chain và báo ra.
 
 ### `reclick` — click chuột phải lần nữa trong lúc V đang chờ
 
-Chỉ có tác dụng khi `chain = off`. Bật chain thì click trong vòng luôn được nhớ cho cú chém tiếp.
+Chỉ có tác dụng khi `chain = off`. Bật chain thì click trong vòng luôn bị nuốt và nhớ cho cú chém tiếp.
 
 | Giá trị | V đến lúc nào | Khi nào dùng |
 |---|---|---|
@@ -227,10 +227,10 @@ Cầm súng, chuột phải là ngắm. Tool vẫn bấm V sau mỗi lần ngắ
 - **Chữ ký riêng** trong `dwExtraInfo`, khác BhopAssist — chạy hai tool cùng lúc vẫn phân biệt được input của nhau. Click chém tiếp của chain cũng mang chữ ký này, nên tool không tự kích hoạt chính nó.
 - **Chain: lần nhả luôn theo lần nhấn.** Nhấn bị nuốt thì nhả cũng bị nuốt; nhấn đã vào game thì nhả cũng vào game. Game không bao giờ thấy một lần nhả lẻ loi.
 - **V có hai người bấm (tool và bạn qua `v_button`) mà không giẫm nhau.** V chỉ được nhấn xuống khi chưa ai giữ, chỉ được nhả khi không còn ai giữ. Nhờ vậy cú chạm V của bạn không cắt ngắn V của tool xuống dưới 1 frame, và ngược lại.
-- **Chuột phải của tool không bao giờ kẹt.** Mọi lần nhả đi qua một chỗ, gọi lần hai không làm gì; thoát giữa chừng (`F12`, Ctrl+C) cũng nhả ra.
+- **Chuột phải tool giữ theo bạn không bao giờ kẹt.** Mọi lần nhả đi qua một chỗ, gọi lần hai không làm gì. Bạn nhả đúng lúc tool đang nhấn xuống thì thread bắn nhả sau khi nhấn xong, không bao giờ nhả trước khi nhấn. Hook lỡ mất lần nhả (UAC, khoá màn hình) thì lần nhấn kế tiếp nhả ra trước; thoát (`F12`, Ctrl+C) cũng nhả.
 - **`v_button`: cú chạm V tự nhả sau `hold_ms`**, không phụ thuộc lúc bạn nhả nút, nên V không bao giờ bị kẹt kể cả khi tắt tool hay alt-tab giữa chừng. Lần nhả nút luôn theo lần nhấn: nhấn đã bị nuốt thì nhả cũng bị nuốt.
 - **V của tool và V của `v_button` đều mang chữ ký**, nên hook không tưởng đó là bạn bấm V. Chỉ phím V thật và `v_button` mới tính là "bạn tự bấm V".
-- **Tool chỉ nuốt nút (chuột phải ở `hold`, `v_button`) khi cửa sổ game đang ở trước.** Hook so pid cửa sổ với pid game đã xác nhận, không hỏi tên process (chậm). Alt-tab sang Discord giữa vòng thì chuột phải ở Discord vẫn bình thường.
+- **Tool chỉ nuốt nút (chuột phải trong vòng, `v_button`) khi cửa sổ game đang ở trước.** Hook so pid cửa sổ với pid game đã xác nhận, không hỏi tên process (chậm). Alt-tab sang Discord giữa vòng thì chuột phải ở Discord vẫn bình thường.
 
 `--selftest` chạy đúng thread bắn và bộ lịch thật, chỉ thay click bằng lệnh gọi trực tiếp, V bằng F24, và cú click chém tiếp của chain bằng F23:
 
@@ -259,8 +259,8 @@ Cầm súng, chuột phải là ngắm. Tool vẫn bấm V sau mỗi lần ngắ
      bam roi click phai: tool click chem tiep +200.00 ms sau V CUA BAN, nhat moi lai co V  -> DUNG
  [9] chain = hold: dang giu MOUSE2 thi bam MOUSE1
      2 vong, V vong 2 bo (ban da bam), xong vong 2 thi dung du van giu  -> DUNG
- [10] chain = buffer: nhan MOUSE2 trong luc vong chay roi GIU qua moc chem tiep
-     giu -> vao game ngay (khong nuot), tool khong chen click | chi click -> tool click lai dung moc, 50.5 ms  -> DUNG
+ [10] chain = buffer: hai click MOUSE2 sat nhau, roi giu qua moc chem tiep
+     click thu hai bi nuot (nhat dau khong bi cat) | giu -> tool nhan va giu 151 ms, nha cung luc ban (+0.57 ms) | nha ngay sau moc -> tool van giu 35.2 ms | chi click -> click 20.8 ms  -> DUNG
 ```
 
 Sai số của tool dưới 1 ms. Sai số còn lại (±1 frame) nằm ở game, xem mục 2.
