@@ -10,6 +10,24 @@
 //        t = delay_ms    tool bam V xuong   <- luc nay dao da chem xong
 //        t = + hold_ms   tool nha V
 //
+//  chain = buffer / hold: tool lo ca cu click KE TIEP, ban khoi phai spam:
+//
+//        t = delay_ms + next_ms   tool TU click chuot phai -> nhat chem moi
+//                                 (neu ban da click trong luc vong truoc dang
+//                                 chay, hoac dang giu chuot o che do hold)
+//
+//     buffer: chuot phai cua ban luon vao game NGAY (giu la game thay giu ngay).
+//     Click trong luc vong dang chay duoc NHO lai, toi moc tool click lai dung
+//     luc; moc V cua vong sau tinh tu click cua chinh tool, nen khong lech nhu
+//     khi ban spam. Con dang GIU toi moc thi tool khong chen gi (giu la giu).
+//     hold: chuot phai bi nuot, game chi thay click cua tool.
+//
+//  v_button = MOUSE1: chuot trai = phim V, luc nao cung vay khi tool BAT. Moi
+//  lan nhan = MOT cu cham V (giu hold_ms roi tu nha). Ban TU bam V (chuot trai hay phim
+//  V) = V cua nhat do la cua ban: tool bo V cua no (khong ra V doi), huy cu chem
+//  tiep da nho, va moc chem tiep tinh lai tu V cua ban + next_ms. Doi y (dich
+//  chay xa) thi click trai; click phai lai = chem tiep. Bam sau cung thang.
+//
 //  Van la "lam o ngoai": nghe chuot/phim bang low-level hook, bam V bang
 //  SendInput. KHONG doc/ghi bo nho game, KHONG inject DLL, KHONG hook ham game.
 //  Vi vay tool KHONG BIET dao chem xong luc nao - no chi dem dong ho tu luc
@@ -37,6 +55,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
@@ -65,7 +85,12 @@ namespace VAssist
         public const uint LLKHF_INJECTED = 0x10;
         public const uint LLMHF_INJECTED = 0x01;
 
+        public const uint INPUT_MOUSE = 0;
         public const uint INPUT_KEYBOARD = 1;
+        public const uint MOUSEEVENTF_LEFTDOWN = 0x0002, MOUSEEVENTF_LEFTUP = 0x0004;
+        public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008, MOUSEEVENTF_RIGHTUP = 0x0010;
+        public const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020, MOUSEEVENTF_MIDDLEUP = 0x0040;
+        public const uint MOUSEEVENTF_XDOWN = 0x0080, MOUSEEVENTF_XUP = 0x0100;
         public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
         public const uint KEYEVENTF_KEYUP = 0x0002;
         public const uint KEYEVENTF_SCANCODE = 0x0008;
@@ -178,6 +203,13 @@ namespace VAssist
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr WindowFromPoint(POINT pt);
 
         [DllImport("user32.dll")]
         public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -332,15 +364,23 @@ namespace VAssist
     // =========================================================================
     internal enum StartFrom { Down, Up }
     internal enum ReclickMode { Restart, Ignore }
+    internal enum ChainMode { Off, Buffer, Hold }
 
     internal sealed class Config
     {
         public const int DELAY_MAX = 5000;
+        public const int NEXT_MAX = 3000;
 
         public Bind TriggerKey;        // MOUSE2 = chuot phai
         public StartFrom From;         // dem gio tu luc nhan xuong hay luc nha ra
         public int DelayMs;            // cho dao chem xong
-        public ReclickMode Reclick;    // click lai trong luc V dang cho
+        public ReclickMode Reclick;    // click lai trong luc V dang cho (chain = off)
+
+        public ChainMode Chain;        // ai lo cu click KE TIEP: ban (off) hay tool (buffer / hold)
+        public int NextMs;             // tu luc V xuong toi luc tool click chem tiep
+        public Bind NextUpKey;
+        public Bind NextDownKey;
+        public Bind VButton;           // nut nay = V khi tool BAT (vd chuot trai). NONE = khong doi
 
         public Bind EmitKey;           // V
         public double HoldMs;
@@ -387,6 +427,15 @@ namespace VAssist
             if (rc != "restart" && rc != "ignore")
                 throw new FormatException("reclick chi nhan restart | ignore (dang la '" + rc + "').");
             c.Reclick = rc == "ignore" ? ReclickMode.Ignore : ReclickMode.Restart;
+
+            string ch = Str(raw, "chain", "off").ToLowerInvariant();
+            if (ch != "off" && ch != "buffer" && ch != "hold")
+                throw new FormatException("chain chi nhan off | buffer | hold (dang la '" + ch + "').");
+            c.Chain = ch == "buffer" ? ChainMode.Buffer : (ch == "hold" ? ChainMode.Hold : ChainMode.Off);
+            c.NextMs = (int)Math.Round(Clamp(Num(raw, "next_ms", 200), 0, NEXT_MAX));
+            c.NextUpKey = Keys.Parse(Str(raw, "next_up_key", "NUMSTAR"));
+            c.NextDownKey = Keys.Parse(Str(raw, "next_down_key", "NUMSLASH"));
+            c.VButton = Keys.Parse(Str(raw, "v_button", "NONE"));
 
             c.EmitKey = Keys.Parse(Str(raw, "emit_key", "V"));
             if (c.EmitKey.Kind != BindKind.Key)
@@ -567,18 +616,43 @@ namespace VAssist
     }
 
     // =========================================================================
-    //  PHAN 5: Bam phim bang SendInput
+    //  PHAN 5: Bam phim / nut chuot bang SendInput
     // =========================================================================
-    internal sealed class KeyEmitter
+    internal interface IPress
+    {
+        void Down();
+        void Up();
+    }
+
+    internal static class Injector
+    {
+        private static readonly int Size = Marshal.SizeOf(typeof(Native.INPUT));
+
+        public static long Failures;
+        public static int LastError;
+
+        public static void Send(Native.INPUT[] arr)
+        {
+            uint n = Native.SendInput(1, arr, Size);
+            if (n != 0) return;
+            int err = Marshal.GetLastWin32Error();
+            long nth = Interlocked.Increment(ref Failures);
+            LastError = err;
+            // ERROR_ACCESS_DENIED (5) = UIPI: cua so dich chay o muc toan ven cao
+            // hon tool. Gan nhu luon la "game chay Administrator".
+            if (nth == 1)
+                Log.Warn(err == 5
+                    ? "SendInput bi UIPI chan (error 5): game dang chay quyen cao hon tool. Chay lai: VAssist.exe --admin"
+                    : "SendInput bi tu choi (win32 error " + err + ").");
+        }
+    }
+
+    internal sealed class KeyEmitter : IPress
     {
         private readonly Bind _key;
         private readonly ushort _scan;
         private readonly Native.INPUT[] _down;
         private readonly Native.INPUT[] _up;
-        private static readonly int Size = Marshal.SizeOf(typeof(Native.INPUT));
-
-        public static long Failures;
-        public static int LastError;
 
         public KeyEmitter(Bind key, string sendMode)
         {
@@ -629,23 +703,48 @@ namespace VAssist
             return inp;
         }
 
-        public void Down() { Send(_down); }
-        public void Up() { Send(_up); }
+        public void Down() { Injector.Send(_down); }
+        public void Up() { Injector.Send(_up); }
+    }
 
-        private static void Send(Native.INPUT[] arr)
+    // Click chuot do tool bam - dung cho chain (tool tu click chem tiep).
+    // Khong co MOUSEEVENTF_MOVE: click ngay tai cho con tro, khong lam lech tam.
+    internal sealed class MouseEmitter : IPress
+    {
+        private readonly Native.INPUT[] _down;
+        private readonly Native.INPUT[] _up;
+
+        public MouseEmitter(int button)
         {
-            uint n = Native.SendInput(1, arr, Size);
-            if (n != 0) return;
-            int err = Marshal.GetLastWin32Error();
-            long nth = Interlocked.Increment(ref Failures);
-            LastError = err;
-            // ERROR_ACCESS_DENIED (5) = UIPI: cua so dich chay o muc toan ven cao
-            // hon tool. Gan nhu luon la "game chay Administrator".
-            if (nth == 1)
-                Log.Warn(err == 5
-                    ? "SendInput bi UIPI chan (error 5): game dang chay quyen cao hon tool. Chay lai: VAssist.exe --admin"
-                    : "SendInput bi tu choi (win32 error " + err + ").");
+            uint dn, up, data = 0;
+            switch (button)
+            {
+                case 1: dn = Native.MOUSEEVENTF_LEFTDOWN; up = Native.MOUSEEVENTF_LEFTUP; break;
+                case 2: dn = Native.MOUSEEVENTF_RIGHTDOWN; up = Native.MOUSEEVENTF_RIGHTUP; break;
+                case 3: dn = Native.MOUSEEVENTF_MIDDLEDOWN; up = Native.MOUSEEVENTF_MIDDLEUP; break;
+                case 4: dn = Native.MOUSEEVENTF_XDOWN; up = Native.MOUSEEVENTF_XUP; data = 1; break;   // XBUTTON1
+                case 5: dn = Native.MOUSEEVENTF_XDOWN; up = Native.MOUSEEVENTF_XUP; data = 2; break;   // XBUTTON2
+                default: throw new ArgumentException("nut chuot 1..5");
+            }
+            _down = new Native.INPUT[] { Make(dn, data) };
+            _up = new Native.INPUT[] { Make(up, data) };
         }
+
+        private static Native.INPUT Make(uint flags, uint data)
+        {
+            var inp = new Native.INPUT();
+            inp.type = Native.INPUT_MOUSE;
+            inp.U.mi.dx = 0;
+            inp.U.mi.dy = 0;
+            inp.U.mi.mouseData = data;
+            inp.U.mi.dwFlags = flags;
+            inp.U.mi.time = 0;
+            inp.U.mi.dwExtraInfo = Native.SIGNATURE;   // hook nhan ra click cua chinh tool -> khong tu kich hoat
+            return inp;
+        }
+
+        public void Down() { Injector.Send(_down); }
+        public void Up() { Injector.Send(_up); }
     }
 
     internal sealed class FireRec
@@ -676,8 +775,24 @@ namespace VAssist
 
         private static volatile bool _running = true;
         private static volatile bool _armed;
-        private static volatile bool _vDown;
+
+        // --- V co hai nguoi bam: tool (lich) va ban (v_button). Chi gui V xuong khi
+        //     chua ai giu, chi gui V len khi khong con ai giu -> khong ai nha V giua
+        //     chung cua nguoi kia (V cua tool bi cat ngan duoi 1 frame la game bo sot).
+        private const int V_TOOL = 1, V_USER = 2;
+        private static readonly object _vLock = new object();
+        private static int _vHolders;         // chi doc/ghi trong _vLock
+        private static bool _vbHeld;          // lan nhan v_button nay da doi thanh V (chi thread hook dung)
+        // Moi lan nhan v_button = MOT cu cham V: V xuong ngay, tu nha sau hold_ms (nhu V
+        // cua tool), bat ke ban giu nut bao lau. _vbDownTs chi dung trong _vLock.
+        private static long _vbDownTs;
+        private static readonly Timer _vbTimer = new Timer(VButtonRelease, null, Timeout.Infinite, Timeout.Infinite);
         private static int _delayMs;          // doc bang Thread.VolatileRead, ghi bang Interlocked
+        private static int _nextMs;           // nhu tren
+
+        // --- Chain: tool tu bam trigger_key (chuot phai) de chem tiep.
+        private static IPress _trig;
+        private static int _trigHeld;             // 1 = tool dang giu trigger_key (Interlocked) -> phai nha khi thoat
 
         // --- Lich: hook ghi vao, thread ban doc ra. Moi thay doi deu tang _seq,
         //     nen thread ban chi can so _seq la biet co gi moi hay khong.
@@ -688,12 +803,31 @@ namespace VAssist
         private static volatile int _seq;
         private static readonly AutoResetEvent _wake = new AutoResetEvent(false);
 
+        // --- Chain (cung khoa _gate). Mot VONG: click -> delay_ms -> V -> next_ms ->
+        //     tool click chem tiep (vong moi) hoac het. Trong luc vong dang MO, click
+        //     cua ban bi nuot (game khong thay) va duoc nho vao _queued.
+        private static bool _cycleOpen;
+        private static bool _nextPending;     // V da bam, dang cho moc chem tiep
+        private static long _nextVTs;         // luc V xuong - next_ms tinh tu day
+        private static bool _nextNow;         // hold: click luc ranh -> tool click ngay, khong cho
+        private static bool _queued;          // co click trong vong -> chem tiep MOT lan
+        private static bool _physHeld;        // trigger dang bi giu bang tay (chi hook ghi)
+        private static bool _physSwallowed;   // lan nhan dang giu bi nuot -> nuot luon lan nha (chi hook ghi)
+        private static bool _physQueued;      // buffer: lan nhan dang giu da vao game VA duoc nho cho vong dang chay
+        private static bool _holdCut;         // hold: ban da tu bam V -> lan giu nay thoi chem tiep
+        private static volatile uint _gamePid;   // pid game lan cuoi khop: hook so nhanh, khong hoi ten process
+
         // --- So lieu
         private static long _nClicks, _nFired, _nRestart, _nIgnored, _nOffFocus, _nCanceled;
+        private static long _nChained, _nSwallowed, _nCanceledNext, _nSkippedV, _nUserV;
 
         // --- Self-test ghi lai tung lan ban
         private static volatile bool _record;
         private static readonly List<FireRec> _fires = new List<FireRec>();
+        private static readonly List<double> _chains = new List<double>();   // luc tool click chem tiep
+        private static readonly List<double> _userVDown = new List<double>(); // luc V cua ban xuong (v_button)
+        private static readonly List<double> _userVUp = new List<double>();   // luc V cua ban duoc nha
+        private static readonly List<double> _trigUps = new List<double>();   // luc tool nha trigger_key
 
         // --- Offset cac field trong struct cua hook, tinh mot lan luc khoi dong.
         //     Doc thang bang Marshal.ReadInt32 -> callback khong cap phat gi.
@@ -747,6 +881,7 @@ namespace VAssist
             catch (Exception ex) { Console.Error.WriteLine("Config loi: " + ex.Message); return 2; }
 
             _delayMs = _cfg.DelayMs;
+            _nextMs = _cfg.NextMs;
             _armed = _cfg.StartArmed;
 
             if (watch) return Watch();
@@ -759,8 +894,11 @@ namespace VAssist
         private static int Run()
         {
             _emit = new KeyEmitter(_cfg.EmitKey, _cfg.SendMode);
+            _trig = _cfg.TriggerKey.IsMouse ? (IPress)new MouseEmitter(_cfg.TriggerKey.Code)
+                                            : new KeyEmitter(_cfg.TriggerKey, _cfg.SendMode);
             Banner();
             Preflight();
+            Warmup();
             Log.StartAsync();
 
             // Hook chay tren thread nay. Game an CPU thi thread hook van phai duoc
@@ -792,6 +930,23 @@ namespace VAssist
             }
             _pollKeys = needKb && _hKb == IntPtr.Zero;
             _pollMouse = needMs && _hMs == IntPtr.Zero;
+
+            // Chain phai NUOT duoc click cua ban -> can hook. Polling chi doc duoc,
+            // lai con nham click cua chinh tool la click tay -> tu kich hoat mai.
+            if (_cfg.Chain != ChainMode.Off && (_cfg.TriggerKey.IsMouse ? _pollMouse : _pollKeys))
+            {
+                Log.Warn("chain = " + ChainName() + " can hook (de nuot click va nhan ra click cua tool), nhung " +
+                         _cfg.TriggerKey + " dang doc bang polling -> tat chain, chay nhu chain = off.");
+                _cfg.Chain = ChainMode.Off;
+            }
+            // v_button cung vay: polling khong nuot duoc nut do, game se thay ca hai.
+            if (!_cfg.VButton.IsNone && (_cfg.VButton.IsMouse ? _pollMouse : _pollKeys))
+            {
+                Log.Warn("v_button = " + _cfg.VButton + " can hook de doi thanh " + _cfg.EmitKey +
+                         ", nhung dang doc bang polling (khong nuot duoc) -> tat v_button.");
+                _cfg.VButton = new Bind();
+            }
+
             if (_pollKeys || _pollMouse)
             {
                 Log.Say("   (dang doc bang polling: khong phan biet duoc click tay voi click do phan mem sinh ra)");
@@ -849,12 +1004,38 @@ namespace VAssist
                 Interlocked.Read(ref _nClicks), _cfg.EmitKey, Interlocked.Read(ref _nFired),
                 Interlocked.Read(ref _nRestart), Interlocked.Read(ref _nIgnored),
                 Interlocked.Read(ref _nOffFocus), Interlocked.Read(ref _nCanceled)));
+            if (_cfg.Chain != ChainMode.Off)
+                Log.Say(F("          chem tiep: tool click {0}   click cua ban bi nuot {1}   huy {2}",
+                    Interlocked.Read(ref _nChained), Interlocked.Read(ref _nSwallowed),
+                    Interlocked.Read(ref _nCanceledNext)));
+            if (!_cfg.VButton.IsNone || Interlocked.Read(ref _nSkippedV) > 0)
+                Log.Say(F("          ban tu bam {0}: {1} lan qua {2}   tool bo {0} cua no {3} lan",
+                    _cfg.EmitKey, Interlocked.Read(ref _nUserV), _cfg.VButton, Interlocked.Read(ref _nSkippedV)));
             int d = Thread.VolatileRead(ref _delayMs);
             if (d != _cfg.DelayMs)
                 Log.Say("delay_ms: " + _cfg.DelayMs + " -> " + d +
                         (_cfg.SaveTuning ? "   (da luu vao config)" : "   (CHUA luu: save_tuning = false)"));
+            int n = Thread.VolatileRead(ref _nextMs);
+            if (n != _cfg.NextMs)
+                Log.Say("next_ms: " + _cfg.NextMs + " -> " + n +
+                        (_cfg.SaveTuning ? "   (da luu vao config)" : "   (CHUA luu: save_tuning = false)"));
             Log.Flush(1000);
             return 0;
+        }
+
+        // Bien dich (JIT) san cac ham nam tren duong ban: lan goi dau tien cua mot ham
+        // .NET ton ~1-2 ms de bien dich. Khong lam thi V / cu click chem tiep DAU TIEN
+        // sau khi mo tool tre them chut it, va --selftest luc DUNG luc LECH.
+        private static void Warmup()
+        {
+            const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic |
+                                     BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+            foreach (Type t in new Type[] { typeof(Program), typeof(Injector), typeof(KeyEmitter), typeof(MouseEmitter), typeof(Log) })
+                foreach (MethodInfo m in t.GetMethods(any))
+                {
+                    if (m.IsAbstract || m.ContainsGenericParameters) continue;
+                    try { RuntimeHelpers.PrepareMethod(m.MethodHandle); } catch { }
+                }
         }
 
         private static void Shutdown(string why)
@@ -875,6 +1056,9 @@ namespace VAssist
             yield return _cfg.PanicKey;
             yield return _cfg.DelayUpKey;
             yield return _cfg.DelayDownKey;
+            yield return _cfg.NextUpKey;
+            yield return _cfg.NextDownKey;
+            yield return _cfg.VButton;
             foreach (Bind b in _cfg.ArmKeys) yield return b;
             foreach (Bind b in _cfg.DisarmKeys) yield return b;
         }
@@ -902,6 +1086,7 @@ namespace VAssist
         // ---------------------------------------------------------------------
         private static IntPtr KeyboardProc(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            bool eat = false;
             if (nCode >= 0)
             {
                 try
@@ -917,22 +1102,25 @@ namespace VAssist
                         if (down)
                         {
                             bool fresh = FreshPress(vk);
-                            OnInput(vk, true, ts, !fresh);
+                            eat = OnInput(vk, true, ts, !fresh);
                         }
                         else
                         {
                             _physDown[vk] = false;
-                            OnInput(vk, false, ts, false);
+                            eat = OnInput(vk, false, ts, false);
                         }
                     }
                 }
                 catch { }   // ngoai le lot ra khoi callback native = crash ca process
             }
+            // Khac 0 = NUOT: game (va cac hook sau) khong thay su kien nay. Chi chain dung.
+            if (eat) return new IntPtr(1);
             return Native.CallNextHookEx(_hKb, nCode, wParam, lParam);
         }
 
         private static IntPtr MouseProc(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            bool eat = false;
             if (nCode >= 0)
             {
                 int m = wParam.ToInt32();
@@ -961,11 +1149,12 @@ namespace VAssist
                         }
                         if (btn != 0 && Trusted((uint)Marshal.ReadInt32(lParam, _msFlagsOff), Native.LLMHF_INJECTED,
                                                 Marshal.ReadIntPtr(lParam, _msExtraOff)))
-                            OnInput(Keys.MouseVk(btn), down, Stopwatch.GetTimestamp(), false);
+                            eat = OnInput(Keys.MouseVk(btn), down, Stopwatch.GetTimestamp(), false);
                     }
                     catch { }
                 }
             }
+            if (eat) return new IntPtr(1);
             return Native.CallNextHookEx(_hMs, nCode, wParam, lParam);
         }
 
@@ -1027,21 +1216,27 @@ namespace VAssist
 
         // ---------------------------------------------------------------------
         //  Moi nguon input (hook phim, hook chuot, polling) deu do vao day.
+        //  Tra ve true = hook NUOT su kien nay (chi trigger_key, chi khi chain bat).
         // ---------------------------------------------------------------------
-        private static void OnInput(int vk, bool down, long ts, bool repeat)
+        private static bool OnInput(int vk, bool down, long ts, bool repeat)
         {
             if (repeat)
             {
+                // Giu phim ma lan nhan da bi nuot -> nuot luon auto-repeat.
+                if (_cfg.TriggerKey.Is(vk)) return _physSwallowed;
+                if (_cfg.VButton.Is(vk)) return _vbHeld;
                 // Auto-repeat chi co nghia voi phim tune: giu NUMMINUS cho no chay.
-                if (_cfg.DelayUpKey.Is(vk)) AdjustDelay(+_cfg.DelayStepMs);
-                else if (_cfg.DelayDownKey.Is(vk)) AdjustDelay(-_cfg.DelayStepMs);
-                return;
+                Tune(vk);
+                return false;
             }
 
-            if (down && _cfg.PanicKey.Is(vk)) { Shutdown("PANIC (" + _cfg.PanicKey + ")"); return; }
+            if (down && _cfg.PanicKey.Is(vk)) { Shutdown("PANIC (" + _cfg.PanicKey + ")"); return false; }
 
-            if (_cfg.TriggerKey.Is(vk) && down == (_cfg.From == StartFrom.Down)) Trigger(ts);
-            if (!down) return;
+            bool eat = false;
+            if (_cfg.TriggerKey.Is(vk)) eat = OnTrigger(down, ts);
+            else if (_cfg.VButton.Is(vk)) eat = OnVButton(down, ts);
+            else if (down && _cfg.EmitKey.Is(vk)) OnUserV(ts); // phim V that: van vao game, tool nhuong
+            if (!down) return eat;
 
             if (_cfg.ToggleKey.Is(vk)) SetArmed(!_armed, _cfg.ToggleKey.Name);
 
@@ -1055,8 +1250,217 @@ namespace VAssist
                     if (_cfg.DisarmKeys[i].Is(vk)) SetArmed(false, _cfg.DisarmKeys[i].Name);
             }
 
+            Tune(vk);
+            return eat;
+        }
+
+        private static void Tune(int vk)
+        {
             if (_cfg.DelayUpKey.Is(vk)) AdjustDelay(+_cfg.DelayStepMs);
             else if (_cfg.DelayDownKey.Is(vk)) AdjustDelay(-_cfg.DelayStepMs);
+            else if (_cfg.NextUpKey.Is(vk)) AdjustNext(+_cfg.DelayStepMs);
+            else if (_cfg.NextDownKey.Is(vk)) AdjustNext(-_cfg.DelayStepMs);
+        }
+
+        // ---------------------------------------------------------------------
+        //  trigger_key bam bang TAY. Tra ve true = nuot (game khong thay).
+        //
+        //    chain = off    : khong nuot gi. Nhu cu: click -> Trigger.
+        //    chain = buffer : KHONG nuot gi - chuot phai luon vao game ngay, giu la
+        //                     game thay giu ngay. Luc RANH, cu nhan mo vong moi.
+        //                     Luc vong dang MO, cu nhan duoc NHO lai; toi moc chem
+        //                     tiep ma ban da nha (click) thi tool click lai dung luc,
+        //                     con dang giu thi game da co cu giu that, tool khong chen.
+        //    chain = hold   : moi cu nhan bi nuot, tool click thay -> game chi thay
+        //                     click cua tool; giu chuot thi het vong lai chem tiep.
+        //  Lan nha luon theo lan nhan: nhan bi nuot thi nha cung bi nuot, de game
+        //  khong bao gio thay mot lan nha le loi.
+        // ---------------------------------------------------------------------
+        private static bool OnTrigger(bool down, long ts)
+        {
+            if (_cfg.Chain == ChainMode.Off)
+            {
+                if (down == (_cfg.From == StartFrom.Down)) Trigger(ts);
+                return false;
+            }
+
+            if (!down)
+            {
+                bool wasEaten, wasQueued;
+                lock (_gate)
+                {
+                    wasEaten = _physSwallowed;
+                    wasQueued = _physQueued;
+                    _physSwallowed = false;
+                    _physQueued = false;
+                    _physHeld = false;
+                }
+                // Lan nhan da vao game thi lan nha cung vao game; start_from = up thi day la
+                // moc - tru khi lan nhan do chi duoc nho cho vong dang chay.
+                if (!wasEaten && !wasQueued && _cfg.From == StartFrom.Up) Trigger(ts);
+                return wasEaten;
+            }
+
+            bool eat = false, wake = false, first = false, queuedOnly = false;
+            lock (_gate)
+            {
+                _physHeld = true;
+                _physSwallowed = false;
+                _physQueued = false;
+                _holdCut = false;                  // lan nhan moi: doi y lai, V tu bam truoc do het tac dung
+                if (_armed && GameFocusedFast())
+                {
+                    if (_cycleOpen)
+                    {
+                        first = !_queued;
+                        _queued = true;
+                        if (_cfg.Chain == ChainMode.Hold) eat = true;
+                        else { queuedOnly = true; _physQueued = true; }   // buffer: van vao game ngay
+                    }
+                    else if (_cfg.Chain == ChainMode.Hold)
+                    {
+                        _cycleOpen = true;
+                        _queued = true;
+                        _nextPending = true;
+                        _nextNow = true;
+                        _nextVTs = ts;
+                        _seq++;
+                        eat = true;
+                        wake = true;
+                    }
+                }
+                if (eat) { _nSwallowed++; _physSwallowed = true; }
+            }
+            if (wake) _wake.Set();
+            else if (!eat && !queuedOnly && _cfg.From == StartFrom.Down) Trigger(ts);
+            if (first && _cfg.Verbose) Log.Say("   click -> nho, het vong nay tool tu click chem tiep");
+            return eat;
+        }
+
+        // ---------------------------------------------------------------------
+        //  v_button (vd chuot trai) = phim V, luc nao cung vay khi tool BAT va dang
+        //  o trong game: nut bi NUOT, game nhan V thay vao. Moi lan NHAN = mot cu
+        //  cham V (giu hold_ms roi tu nha); giu nut lau cung chi la mot V. Tra ve
+        //  true = nuot. Tool TAT / ngoai game -> nut lam viec cua no nhu thuong.
+        //  Lan nha luon theo lan nhan: nhan da bi nuot thi nha cung bi nuot.
+        // ---------------------------------------------------------------------
+        private static bool OnVButton(bool down, long ts)
+        {
+            if (!down)
+            {
+                if (!_vbHeld) return false;
+                _vbHeld = false;
+                return true;                     // V da tu nha theo hold_ms, nha nut khong lam gi
+            }
+            if (!_armed || !GameFocusedFast()) return false;
+            _vbHeld = true;
+            UserVTap(ts);                        // V xuong NGAY, ngay trong hook
+            Interlocked.Increment(ref _nUserV);
+            OnUserV(ts);
+            return true;
+        }
+
+        // ---------------------------------------------------------------------
+        //  Ban TU bam V (qua v_button, hoac phim V that) = V cua nhat nay la cua ban:
+        //    * V cua tool chua bam -> HUY ngay (khong ra V doi).
+        //    * Cu chem tiep da nho -> HUY. hold: lan giu nay thoi chem tiep.
+        //    * Moc chem tiep tinh lai tu V cua BAN + next_ms (V co animation rieng,
+        //      chuot phai som hon thi game bo qua), khong cho lich cu cua tool.
+        //      Click phai SAU V thi tool click chem tiep dung moc do; khong thi het vong.
+        //  Luc ranh thi khong co gi de nhuong, V cua ban chi vao game.
+        // ---------------------------------------------------------------------
+        private static void OnUserV(long ts)
+        {
+            bool tookV = false, dropped = false, moved = false;
+            lock (_gate)
+            {
+                if (!_armed || !GameFocusedFast()) return;
+                bool chain = _cfg.Chain != ChainMode.Off && _cycleOpen;
+                if (_pending)
+                {
+                    _pending = false;            // V cua tool cho nhat nay: bo
+                    tookV = true;
+                    _nSkippedV++;
+                    if (chain) { _nextPending = true; _nextNow = false; _nextVTs = ts; }
+                    _seq++;
+                }
+                else if (chain && _nextPending)
+                {
+                    _nextVTs = ts;               // them mot V -> game ban them, moc chem tiep lui theo
+                    moved = true;
+                    _seq++;
+                }
+                if (chain)
+                {
+                    if (_queued) { _queued = false; dropped = true; }
+                    if (_cfg.Chain == ChainMode.Hold && _physHeld && _physSwallowed && !_holdCut)
+                    {
+                        _holdCut = true;
+                        dropped = true;
+                    }
+                }
+                if (dropped) _nCanceledNext++;
+            }
+            if (tookV || moved) _wake.Set();     // thread ban dang cho moc cu -> tinh lai
+            if ((tookV || dropped) && _cfg.Verbose)
+                Log.Say("   ban tu bam " + _cfg.EmitKey + " -> " +
+                        (tookV ? "tool bo " + _cfg.EmitKey + " cua nhat nay" : "") +
+                        (tookV && dropped ? ", " : "") + (dropped ? "huy chem tiep" : ""));
+        }
+
+        private static void VPress(int who) { lock (_vLock) VPressLocked(who); }
+        private static void VRelease(int who) { lock (_vLock) VReleaseLocked(who); }
+
+        private static void VPressLocked(int who)
+        {
+            if (_vHolders == 0) _emit.Down();
+            _vHolders |= who;
+        }
+
+        private static void VReleaseLocked(int who)
+        {
+            if ((_vHolders & who) == 0) return;
+            _vHolders &= ~who;
+            if (_vHolders == 0) _emit.Up();
+            if (who == V_USER && _record) lock (_userVUp) _userVUp.Add(NowMs());
+        }
+
+        // Mot cu cham V: xuong ngay, hen nha sau hold_ms (> 1 frame, nhu V cua tool -
+        // ngan hon thi game doc phim moi frame co the bo sot). Cham lai khi cu truoc
+        // chua nha (spam qua nhanh) thi V giu tiep, nha sau hold_ms tinh tu lan moi.
+        private static void UserVTap(long ts)
+        {
+            lock (_vLock)
+            {
+                _vbDownTs = ts;
+                VPressLocked(V_USER);
+                _vbTimer.Change((int)Math.Ceiling(_cfg.HoldMs) + 1, Timeout.Infinite);
+            }
+            if (_record) lock (_userVDown) _userVDown.Add(Ms(ts));
+        }
+
+        private static void VButtonRelease(object state)
+        {
+            lock (_vLock)
+            {
+                double left = Ms(_vbDownTs) + _cfg.HoldMs - NowMs();
+                if (left > 0) { _vbTimer.Change((int)Math.Ceiling(left) + 1, Timeout.Infinite); return; }
+                VReleaseLocked(V_USER);          // da nha roi (thoat giua chung...) thi khong lam gi
+            }
+        }
+
+        // Hook hoi "game co dang o truoc khong" truoc khi NUOT click. Khong duoc hoi
+        // ten process o day (cham) -> so pid voi pid game ma thread ban da xac nhan.
+        private static bool GameFocusedFast()
+        {
+            if (!_cfg.RequireFocus) return true;
+            uint game = _gamePid;
+            if (game == 0) return false;
+            IntPtr hwnd = Native.GetForegroundWindow();
+            if (hwnd == IntPtr.Zero) return false;
+            uint pid;
+            Native.GetWindowThreadProcessId(hwnd, out pid);
+            return pid == game;
         }
 
         // ---------------------------------------------------------------------
@@ -1083,6 +1487,14 @@ namespace VAssist
                     _pending = true;
                     _pendingTs = ts;
                     _seq++;
+                    if (_cfg.Chain != ChainMode.Off)
+                    {
+                        // Vong moi tinh tu click nay. Click tiep theo trong vong se bi nuot.
+                        _cycleOpen = true;
+                        _queued = false;
+                        _nextPending = false;
+                        _nextNow = false;
+                    }
                 }
             }
             if (!ignored) _wake.Set();
@@ -1099,17 +1511,29 @@ namespace VAssist
             Log.Say(on ? ">> BAT  (" + why + ")" : "<< TAT  (" + why + ")");
         }
 
+        // Huy V dang cho VA chem tiep dang cho (click dang nho cung bo).
         private static void CancelPending(string why)
         {
-            bool had;
+            bool had, hadV;
             lock (_gate)
             {
-                had = _pending;
-                if (had) { _pending = false; _seq++; _nCanceled++; }
+                hadV = _pending;
+                had = _pending || _cycleOpen;
+                if (had)
+                {
+                    _pending = false;
+                    _cycleOpen = false;
+                    _queued = false;
+                    _nextPending = false;
+                    _nextNow = false;
+                    _seq++;
+                    _nCanceled++;
+                }
             }
             if (!had) return;
             _wake.Set();
-            if (why != null && _cfg.Verbose) Log.Say("   huy " + _cfg.EmitKey + " dang cho (" + why + ")");
+            if (why != null && _cfg.Verbose)
+                Log.Say("   huy " + (hadV ? _cfg.EmitKey + " dang cho" : "chem tiep") + " (" + why + ")");
         }
 
         private static void AdjustDelay(int delta)
@@ -1123,20 +1547,39 @@ namespace VAssist
             _wake.Set();                    // V dang cho -> tinh lai moc ban theo so moi
             UpdateTitle();
             Log.Say(F("   delay_ms = {0}   ({1:0.0} frame o {2:0} fps)", v, v / _cfg.FrameMs, _cfg.GameFps));
-            if (_cfg.SaveTuning)
+            SaveTuned("delay_ms", v);
+        }
+
+        private static void AdjustNext(int delta)
+        {
+            int old = Thread.VolatileRead(ref _nextMs);
+            int v = old + delta;
+            if (v < 0) v = 0;
+            if (v > Config.NEXT_MAX) v = Config.NEXT_MAX;
+            if (v == old) { Log.Say("   next_ms da cham gioi han: " + v); return; }
+            Interlocked.Exchange(ref _nextMs, v);
+            _wake.Set();                    // dang cho chem tiep -> tinh lai moc theo so moi
+            UpdateTitle();
+            Log.Say(F("   next_ms = {0}   (mot vong chem -> chem = {1} ms){2}", v, Thread.VolatileRead(ref _delayMs) + v,
+                _cfg.Chain == ChainMode.Off ? "   (chain = off: chua dung toi so nay)" : ""));
+            SaveTuned("next_ms", v);
+        }
+
+        private static void SaveTuned(string key, int v)
+        {
+            if (!_cfg.SaveTuning) return;
+            // Ghi file tren thread log, khong bao gio tren thread hook.
+            string path = _cfgPath;
+            Log.Post(delegate
             {
-                // Ghi file tren thread log, khong bao gio tren thread hook.
-                string path = _cfgPath;
-                Log.Post(delegate
-                {
-                    try { Config.SaveValue(path, "delay_ms", v.ToString(CultureInfo.InvariantCulture)); }
-                    catch (Exception ex) { Log.Warn("khong luu duoc delay_ms vao config: " + ex.Message); }
-                });
-            }
+                try { Config.SaveValue(path, key, v.ToString(CultureInfo.InvariantCulture)); }
+                catch (Exception ex) { Log.Warn("khong luu duoc " + key + " vao config: " + ex.Message); }
+            });
         }
 
         // ---------------------------------------------------------------------
         //  Thread ban - ngu cho toi moc click + delay_ms, roi bam V.
+        //  chain bat: bam V xong thi cho them next_ms, roi tool tu click chem tiep.
         // ---------------------------------------------------------------------
         private static void EmitLoop()
         {
@@ -1146,13 +1589,28 @@ namespace VAssist
                 int validated = int.MinValue;
                 while (_running)
                 {
-                    bool has; long ts; int seq, clicks;
-                    lock (_gate) { has = _pending; ts = _pendingTs; seq = _seq; clicks = _pendingClicks; }
+                    bool has, next, nextNow; long ts, vts; int seq, clicks;
+                    lock (_gate)
+                    {
+                        has = _pending; ts = _pendingTs; seq = _seq; clicks = _pendingClicks;
+                        next = _nextPending; vts = _nextVTs; nextNow = _nextNow;
+                        // Luoi an toan: thread nay dang ranh ma vong van MO, khong cho V cung
+                        // khong cho chem tiep = ket. Dong lai, khong thi click cua ban bi nuot mai.
+                        if (!has && !next) _cycleOpen = false;
+                    }
+
+                    if (!has && !next)
+                    {
+                        _wake.WaitOne(100);
+                        FocusOk(false);          // giu _gameFocused / _gamePid tuoi cho hook
+                        continue;
+                    }
 
                     if (!has)
                     {
-                        _wake.WaitOne(100);
-                        FocusOk(false);          // giu _gameFocused tuoi cho arm_keys / disarm_keys
+                        // Chain: V da bam xong. Cho toi V + next_ms roi moi quyet dinh chem tiep.
+                        if (!nextNow && !WaitUntil(vts, seq, true)) continue;
+                        ChainStep(seq, nextNow ? double.NaN : Ms(vts));
                         continue;
                     }
 
@@ -1166,6 +1624,7 @@ namespace VAssist
                         {
                             if (Claim(seq))
                             {
+                                CloseCycle(seq);
                                 Interlocked.Increment(ref _nOffFocus);
                                 if (_cfg.Verbose) Log.Say("   bo qua click: dang focus '" + _fgProc + "', khong phai game");
                             }
@@ -1173,37 +1632,163 @@ namespace VAssist
                         }
                     }
 
-                    if (!WaitUntil(ts, seq)) continue;   // co click moi / bi huy -> tinh lai tu dau
-                    if (!Claim(seq)) continue;           // click moi chen vao dung luc nay
+                    if (!WaitUntil(ts, seq, false)) continue;   // co click moi / bi huy -> tinh lai tu dau
+                    if (!Claim(seq)) continue;                  // click moi chen vao dung luc nay
 
                     // Ngay truoc khi bam: van phai dung cua so game. Alt-tab giua chung = huy.
                     if (_cfg.RequireFocus && !FocusOk(true))
                     {
+                        CloseCycle(seq);
                         Interlocked.Increment(ref _nOffFocus);
                         Log.Say("   huy " + _cfg.EmitKey + ": da roi khoi game (dang focus '" + _fgProc + "')");
                         continue;
                     }
-                    Fire(ts, clicks);
+                    long vTs = Fire(ts, clicks);
+                    if (_cfg.Chain != ChainMode.Off) OpenNext(seq, vTs);
                 }
             }
             finally { Native.timeEndPeriod(1); }
         }
 
-        // Ngu toi moc ban. Tra ve false neu giua chung co click moi hoac bi huy.
-        // Moc tinh lai moi vong vi delay_ms co the vua bi tune nong. Ngu dai bang
-        // WaitOne (click moi danh thuc ngay), 2 ms cuoi thi spin cho chinh xac.
-        private static bool WaitUntil(long clickTs, int seq)
+        // Ngu toi moc. Tra ve false neu giua chung co click moi hoac bi huy.
+        // Moc tinh lai moi vong vi delay_ms / next_ms co the vua bi tune nong. Ngu
+        // dai bang WaitOne (click moi danh thuc ngay), 2 ms cuoi thi spin cho chinh xac.
+        private static bool WaitUntil(long baseTs, int seq, bool next)
         {
             while (_running)
             {
                 if (_seq != seq) return false;
-                double rem = Ms(clickTs) + Thread.VolatileRead(ref _delayMs) - NowMs();
+                int add = next ? Thread.VolatileRead(ref _nextMs) : Thread.VolatileRead(ref _delayMs);
+                double rem = Ms(baseTs) + add - NowMs();
                 if (rem <= 0) return true;
                 if (rem > 4.0) _wake.WaitOne((int)(rem - 3.0));
                 else if (rem > 2.0) Thread.Sleep(1);
                 else Thread.SpinWait(100);
             }
             return false;
+        }
+
+        // V vua bam xong: vong van MO (click cua ban van bi nuot), chuyen sang cho
+        // moc chem tiep.
+        private static void OpenNext(int seq, long vTs)
+        {
+            lock (_gate)
+            {
+                if (!_cycleOpen || _seq != seq) return;   // bi huy / co click moi trong luc bam V
+                _nextPending = true;
+                _nextNow = false;
+                _nextVTs = vTs;
+                _seq++;
+            }
+        }
+
+        // Vong ket thuc som (sai cua so, alt-tab...): bo luon click dang nho.
+        private static void CloseCycle(int seq)
+        {
+            lock (_gate)
+            {
+                if (_seq != seq) return;                  // da co vong moi -> khong dong nham
+                _cycleOpen = false;
+                _queued = false;
+                _nextPending = false;
+                _nextNow = false;
+            }
+        }
+
+        // Moc chem tiep. Co click dang nho (hoac dang giu chuot o che do hold) thi
+        // tool tu click trigger_key, va CHINH click do la moc cua vong moi -> V vong
+        // sau khong bao gio lech. Khong co thi dong vong, tro ve luc ranh.
+        private static void ChainStep(int seq, double vMs)
+        {
+            bool held;
+            lock (_gate)
+            {
+                if (_seq != seq || !_nextPending) return;
+                _nextPending = false;
+                _nextNow = false;
+                // "Dang giu" chi tinh khi lan nhan do bi nuot. Lan nhan da lot vao game
+                // (vd vua alt-tab vao, pid game chua kip cap nhat) thi game dang thay
+                // chuot phai bi giu -> click chen vao khong tao ra lan nhan moi.
+                // Ban tu bam V trong luc giu (_holdCut) cung cat chuoi, du van dang giu.
+                held = !_queued && _cfg.Chain == ChainMode.Hold && _physHeld && _physSwallowed && !_holdCut;
+                // buffer: ban VAN DANG GIU cu nhan da nho -> no da vao game tu luc ban nhan,
+                // game dang co cu giu that. Tool khong chen click nao (giu la giu).
+                bool userHolding = _cfg.Chain == ChainMode.Buffer && _physHeld && _physQueued;
+                bool want = _armed && ((_queued && !userHolding) || held);
+                _queued = false;
+                if (!want) { _cycleOpen = false; return; }
+            }
+
+            // Click chuot gia roi vao cua so DUOI CON TRO, khong phai cua so dang focus.
+            // Game FPS khoa con tro trong cua so nen luon dung; con tro dang o ngoai
+            // (game de cua so, testbed) thi click do se roi vao desktop -> khong bam.
+            if (_cfg.RequireFocus && (!FocusOk(true) || !CursorOverGame()))
+            {
+                CloseCycle(seq);
+                Interlocked.Increment(ref _nOffFocus);
+                Log.Say("   huy chem tiep: " + (_gameFocused
+                    ? "con tro chuot dang o ngoai cua so game"
+                    : "da roi khoi game (dang focus '" + _fgProc + "')"));
+                return;
+            }
+
+            long tsDown = Stopwatch.GetTimestamp();
+            TrigDown();
+            // start_from = down: nhat moi tinh tu ngay luc nay. Hen V NGAY, khong doi
+            // nha nut 50 ms - ban bam V trong 50 ms do thi V cua ban van thay duoc V tool.
+            bool ok = _cfg.From == StartFrom.Down && StartInjected(seq, tsDown);
+            SleepUntil(Ms(tsDown) + _cfg.HoldMs);   // khong kiem tra huy: da xuong thi phai nha
+            long tsUp = Stopwatch.GetTimestamp();
+            TrigUp();
+            if (_cfg.From == StartFrom.Up) ok = StartInjected(seq, tsUp);
+            Interlocked.Increment(ref _nChained);
+            if (_record) lock (_chains) _chains.Add(Ms(tsDown));
+            if (ok && _cfg.Verbose)
+                Log.Say(double.IsNaN(vMs)
+                    ? "   " + _cfg.TriggerKey + " (giu) -> tool click ngay"
+                    : F("   chem tiep: tool click {0}  +{1:0.0} ms sau {2}{3}", _cfg.TriggerKey, Ms(tsDown) - vMs,
+                        _cfg.EmitKey, held ? "   (dang giu)" : ""));
+        }
+
+        // --- Tool bam / nha trigger_key. Nha luon qua TrigUp: goi lan hai khong lam gi
+        //     -> khong bao gio nha hai lan hay ket phim (ke ca khi thoat giua chung).
+        private static void TrigDown()
+        {
+            Interlocked.Exchange(ref _trigHeld, 1);
+            _trig.Down();
+        }
+
+        private static void TrigUp()
+        {
+            if (Interlocked.Exchange(ref _trigHeld, 0) == 0) return;
+            _trig.Up();
+            if (_record) lock (_trigUps) _trigUps.Add(NowMs());
+        }
+
+        // Nhat chem do tool click: hen V cua no, tinh tu ts. Thua neu vong vua bi huy.
+        private static bool StartInjected(int seq, long ts)
+        {
+            lock (_gate)
+            {
+                if (!_cycleOpen || _seq != seq) return false;
+                _pending = true;
+                _pendingTs = ts;
+                _pendingClicks = 1;
+                _seq++;
+                return true;
+            }
+        }
+
+        private static bool CursorOverGame()
+        {
+            if (!_cfg.TriggerKey.IsMouse) return true;   // phim ban phim di vao cua so focus
+            Native.POINT p;
+            if (!Native.GetCursorPos(out p)) return false;
+            IntPtr hwnd = Native.WindowFromPoint(p);
+            if (hwnd == IntPtr.Zero) return false;
+            uint pid;
+            Native.GetWindowThreadProcessId(hwnd, out pid);
+            return pid != 0 && pid == _gamePid;
         }
 
         // Nhan lan ban nay ve minh. Thua neu click moi vua chen vao.
@@ -1217,10 +1802,12 @@ namespace VAssist
             }
         }
 
-        private static void Fire(long clickTs, int clicks)
+        // Tra ve luc V (lan dau) xuong - chain tinh next_ms tu day.
+        private static long Fire(long clickTs, int clicks)
         {
             double click = Ms(clickTs);
             double firstDown = 0, firstUp = 0, lastUp = 0;
+            long firstTs = Stopwatch.GetTimestamp();
             int n = 0;
             for (int i = 0; i < _cfg.PressCount; i++)
             {
@@ -1229,14 +1816,13 @@ namespace VAssist
                     SleepUntil(lastUp + _cfg.PressGapMs);
                     if (!_running || !_armed || (_cfg.RequireFocus && !FocusOk(true))) break;
                 }
-                double t0 = NowMs();
-                _vDown = true;
-                _emit.Down();
+                long ts0 = Stopwatch.GetTimestamp();
+                double t0 = Ms(ts0);
+                VPress(V_TOOL);
                 SleepUntil(t0 + _cfg.HoldMs);   // khong kiem tra _running: da xuong thi phai nha
                 double t1 = NowMs();            // do TRUOC lenh nha, giong t0 do truoc lenh xuong
-                _emit.Up();
-                _vDown = false;
-                if (i == 0) { firstDown = t0; firstUp = t1; }
+                VRelease(V_TOOL);
+                if (i == 0) { firstDown = t0; firstUp = t1; firstTs = ts0; }
                 lastUp = t1;
                 n++;
             }
@@ -1257,6 +1843,7 @@ namespace VAssist
                     n > 1 ? "   x" + n : "",
                     clicks > 1 ? "   (" + clicks + " click -> 1 lan)" : ""));
             }
+            return firstTs;
         }
 
         // Ngu chinh xac: Sleep(1) khi con xa, spin khi gan. Sleep thuan sai +-15 ms.
@@ -1298,10 +1885,11 @@ namespace VAssist
                 _fgPidAt = now;
                 _fgProc = SafeProcName(pid);
             }
-            if (_cfg.TargetProcess.Length == 0) return true;
+            bool match = _cfg.TargetProcess.Length == 0;
             foreach (string t in _cfg.TargetProcess)
-                if (_fgProc.IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            return false;
+                if (_fgProc.IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0) { match = true; break; }
+            if (match) _gamePid = pid;          // hook dung pid nay de quyet dinh nuot click
+            return match;
         }
 
         private static string SafeProcName(uint pid)
@@ -1310,12 +1898,18 @@ namespace VAssist
             catch { return ""; }
         }
 
-        // Nha V neu dang giu - tranh ket phim khi thoat dot ngot.
+        // Nha V / trigger neu dang giu - tranh ket phim khi thoat dot ngot.
         private static void SafeRelease()
         {
             try
             {
-                if (_emit != null && _vDown) { _emit.Up(); _vDown = false; }
+                if (_emit != null)
+                    lock (_vLock)
+                    {
+                        _vbTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                        if (_vHolders != 0) { _emit.Up(); _vHolders = 0; }
+                    }
+                if (_trig != null) TrigUp();
             }
             catch { }
         }
@@ -1324,9 +1918,21 @@ namespace VAssist
         // so thay ngay tren taskbar ma khong can alt-tab ra doc log.
         private static void UpdateTitle()
         {
+            string chain = _cfg.Chain == ChainMode.Off ? ""
+                : " -> " + Thread.VolatileRead(ref _nextMs) + " ms -> " + _cfg.TriggerKey + " [" + ChainName() + "]";
             Log.Title((_armed ? "[BAT] " : "[tat] ") + "VAssist   " + _cfg.TriggerKey + " -> " +
-                      Thread.VolatileRead(ref _delayMs) + " ms -> " + _cfg.EmitKey +
+                      Thread.VolatileRead(ref _delayMs) + " ms -> " + _cfg.EmitKey + chain +
                       (_cfg.ToggleKey.IsNone ? "" : "     (" + _cfg.ToggleKey + " = bat/tat)"));
+        }
+
+        private static string ChainName()
+        {
+            switch (_cfg.Chain)
+            {
+                case ChainMode.Buffer: return "buffer";
+                case ChainMode.Hold: return "hold";
+            }
+            return "off";
         }
 
         // ---------------------------------------------------------------------
@@ -1357,17 +1963,38 @@ namespace VAssist
                 _cfg.TriggerKey, _cfg.From == StartFrom.Down ? "xuong" : "nha ra", d, _cfg.EmitKey, _cfg.HoldMs,
                 _cfg.PressCount > 1 ? F("   (x{0}, nghi {1:0} ms)", _cfg.PressCount, _cfg.PressGapMs) : ""));
             Console.WriteLine(F("            {0} ms = {1:0.0} frame o {2:0} fps", d, d / _cfg.FrameMs, _cfg.GameFps));
-            Console.WriteLine(" click lai: " + (_cfg.Reclick == ReclickMode.Restart
-                ? "restart - dem lai tu click MOI NHAT -> V khong bao gio den som"
-                : "ignore  - giu moc click DAU, bo qua click trong luc cho"));
+            if (_cfg.Chain == ChainMode.Off)
+            {
+                Console.WriteLine(" click lai: " + (_cfg.Reclick == ReclickMode.Restart
+                    ? "restart - dem lai tu click MOI NHAT -> V khong bao gio den som"
+                    : "ignore  - giu moc click DAU, bo qua click trong luc cho"));
+                Console.WriteLine(" chem tiep: off - cu click ke tiep la cua ban (chain = buffer de khoi spam)");
+            }
+            else
+            {
+                int nx = Thread.VolatileRead(ref _nextMs);
+                Console.WriteLine(" chem tiep: " + (_cfg.Chain == ChainMode.Buffer
+                    ? "buffer - click bat ky luc nao trong vong = NHO, tool tu click dung luc"
+                    : "hold   - giu " + _cfg.TriggerKey + " = chem lien tuc, buong tay = dung"));
+                Console.WriteLine(F("            {0} xuong --( {1} ms )--> tool click {2}     mot vong = {3} ms",
+                    _cfg.EmitKey, nx, _cfg.TriggerKey, d + nx));
+            }
+            if (!_cfg.VButton.IsNone)
+                Console.WriteLine(" " + _cfg.VButton.Name.PadRight(9) + ": = phim " + _cfg.EmitKey + " khi tool BAT (game nhan " +
+                                  _cfg.EmitKey + ", khong nhan " + _cfg.VButton + ")");
+            Console.WriteLine(" tu bam " + _cfg.EmitKey + " : tool bo " + _cfg.EmitKey + " cua nhat dang chem" +
+                              (_cfg.Chain != ChainMode.Off ? " va huy chem tiep (click phai lai = chem tiep)" : ""));
             Console.WriteLine(" bat/tat  : " + (_cfg.ToggleKey.IsNone ? "(khong co phim)" : _cfg.ToggleKey.Name) +
                               "    luc khoi dong: " + (_armed ? "BAT" : "TAT"));
             if (_cfg.ArmKeys.Length > 0 || _cfg.DisarmKeys.Length > 0)
                 Console.WriteLine(" tu dong  : bam " + Keys.Names(_cfg.ArmKeys) + " -> BAT     bam " +
                                   Keys.Names(_cfg.DisarmKeys) + " -> TAT   (chi khi dang o trong game)");
             if (!_cfg.DelayUpKey.IsNone || !_cfg.DelayDownKey.IsNone)
-                Console.WriteLine(F(" tune nong: {0} / {1} = +/- {2} ms{3}", _cfg.DelayUpKey, _cfg.DelayDownKey,
+                Console.WriteLine(F(" tune nong: {0} / {1} = delay_ms +/- {2} ms{3}", _cfg.DelayUpKey, _cfg.DelayDownKey,
                     _cfg.DelayStepMs, _cfg.SaveTuning ? "   (tu luu vao config)" : ""));
+            if (_cfg.Chain != ChainMode.Off && (!_cfg.NextUpKey.IsNone || !_cfg.NextDownKey.IsNone))
+                Console.WriteLine(F("            {0} / {1} = next_ms +/- {2} ms", _cfg.NextUpKey, _cfg.NextDownKey,
+                    _cfg.DelayStepMs));
             Console.WriteLine(F(" gui      : {0}   ({1}: vk 0x{2:X2}, scancode 0x{3:X2})",
                 _cfg.SendMode, _cfg.EmitKey, _cfg.EmitKey.Code, _emit.ScanCode));
             Console.WriteLine(" chi khi  : " + (_cfg.RequireFocus
@@ -1415,6 +2042,28 @@ namespace VAssist
             if (_emit.ScanCode == 0 && _cfg.SendMode != "vk")
                 Warn("emit_key khong co scancode tren layout ban phim nay -> dat send_mode = vk.");
 
+            if (_cfg.Chain != ChainMode.Off)
+            {
+                if (_cfg.Chain == ChainMode.Hold)
+                    Log.Say("   (chain = hold: " + _cfg.TriggerKey + " cua ban bi NUOT, game chi thay click cua tool; giu " +
+                            _cfg.TriggerKey + " = chem lien tuc. Cam sung thi TAT tool (" + _cfg.ToggleKey +
+                            " / arm_keys), khong thi ngam bi nuot.)");
+                else
+                    Log.Say("   (chain = buffer: " + _cfg.TriggerKey + " luon vao game ngay. Click trong luc vong dang" +
+                            " chay thi tool click lai dung moc chem tiep; giu thi game thay giu that.)");
+                int nx = Thread.VolatileRead(ref _nextMs);
+                if (nx < _cfg.BurstMs)
+                    Log.Say(F("   (next_ms = {0} ngan hon luc nha {1} ({2:0} ms) -> tool click chem tiep ngay khi nha {1})",
+                        nx, _cfg.EmitKey, _cfg.BurstMs));
+            }
+
+            if (!_cfg.VButton.IsNone)
+                Warn("v_button = " + _cfg.VButton + ": khi tool BAT, " + _cfg.VButton + " thanh " + _cfg.EmitKey +
+                     (_cfg.VButton.Is(Keys.MouseVk(1)) ? " -> KHONG ban, KHONG chem nhe, KHONG click menu trong game duoc" : "") +
+                     ". Cam sung / mo menu thi TAT tool (" + _cfg.ToggleKey + ")" +
+                     (_cfg.ArmKeys.Length == 0 && _cfg.DisarmKeys.Length == 0
+                         ? ", hoac dat arm_keys / disarm_keys cho tool tu tat khi doi sung." : "."));
+
             // Trung phim: moi nut chi nen lam mot viec.
             var named = new List<KeyValuePair<string, Bind>>();
             named.Add(new KeyValuePair<string, Bind>("trigger_key", _cfg.TriggerKey));
@@ -1422,6 +2071,9 @@ namespace VAssist
             named.Add(new KeyValuePair<string, Bind>("panic_key", _cfg.PanicKey));
             named.Add(new KeyValuePair<string, Bind>("delay_up_key", _cfg.DelayUpKey));
             named.Add(new KeyValuePair<string, Bind>("delay_down_key", _cfg.DelayDownKey));
+            named.Add(new KeyValuePair<string, Bind>("next_up_key", _cfg.NextUpKey));
+            named.Add(new KeyValuePair<string, Bind>("next_down_key", _cfg.NextDownKey));
+            named.Add(new KeyValuePair<string, Bind>("v_button", _cfg.VButton));
             foreach (Bind b in _cfg.ArmKeys) named.Add(new KeyValuePair<string, Bind>("arm_keys", b));
             foreach (Bind b in _cfg.DisarmKeys) named.Add(new KeyValuePair<string, Bind>("disarm_keys", b));
             for (int i = 0; i < named.Count; i++)
@@ -1664,7 +2316,8 @@ namespace VAssist
 
         // =====================================================================
         //  --selftest : chay DUNG thread ban that, dung bo lich that, nhung tu
-        //  goi Trigger() thay cho click va bam F24 (VK 0x87) thay cho V.
+        //  goi Trigger() / OnTrigger() thay cho click, bam F24 (VK 0x87) thay
+        //  cho V va F23 (VK 0x86) thay cho cu click chem tiep cua chain.
         //  Khong dat hook, khong dung chuot that, khong ghi config.
         // =====================================================================
         private static int SelfTest(int trials)
@@ -1676,6 +2329,10 @@ namespace VAssist
             _cfg.SaveTuning = false;
             _armed = true;
             _emit = new KeyEmitter(Keys.FromVk(0x87, "F24"), _cfg.SendMode);
+            _trig = new KeyEmitter(Keys.FromVk(0x86, "F23"), _cfg.SendMode);
+            ChainMode keepChain = _cfg.Chain;
+            StartFrom keepFrom = _cfg.From;
+            _cfg.Chain = ChainMode.Off;          // [1]..[4] thu lich goc; chain thu rieng o [5]..[10]
             int D = Thread.VolatileRead(ref _delayMs);
             double H = _cfg.HoldMs;
             int tail = (int)Math.Ceiling(_cfg.BurstMs) + 150;
@@ -1687,9 +2344,11 @@ namespace VAssist
                 _cfg.PressCount > 1 ? F("   x{0}, nghi {1:0} ms", _cfg.PressCount, _cfg.PressGapMs) : ""));
             Console.WriteLine(" phim     : F24 - vo hai, khong ung dung nao dung");
             Console.WriteLine(" click    : self-test tu goi vao bo lich - khong hook, khong dung chuot that");
+            Console.WriteLine(" chain    : tool bam F23 thay cho cu click chem tiep (" + _cfg.TriggerKey + ")");
             Console.WriteLine("----------------------------------------------------------------");
 
             _record = true;
+            Warmup();
             _emitThread = new Thread(EmitLoop);
             _emitThread.IsBackground = true;
             _emitThread.Priority = ThreadPriority.AboveNormal;
@@ -1803,7 +2462,12 @@ namespace VAssist
                         ? F("     ban o +{0:0.00} ms  -> DUNG, theo so moi", at)
                         : F("     ban {0} lan{1}  -> SAI", f.Count, f.Count == 1 ? F(" o +{0:0.00} ms", at) : ""));
                 }
+
+                if (!ChainTests(D, tail)) ok = false;
+                if (!HoldTests(D, tail)) ok = false;
             }
+            _cfg.Chain = keepChain;
+            _cfg.From = keepFrom;
 
             _running = false;
             _wake.Set();
@@ -1811,13 +2475,362 @@ namespace VAssist
             SafeRelease();
 
             Console.WriteLine("----------------------------------------------------------------");
-            Console.WriteLine(F(" SendInput : {0} lan bi tu choi{1}", KeyEmitter.Failures,
-                KeyEmitter.Failures > 0 ? "  (win32 error " + KeyEmitter.LastError + ")" : "  - OK"));
-            if (KeyEmitter.Failures > 0) { Warn("SendInput bi chan. Thu: VAssist.exe --admin"); ok = false; }
+            Console.WriteLine(F(" SendInput : {0} lan bi tu choi{1}", Injector.Failures,
+                Injector.Failures > 0 ? "  (win32 error " + Injector.LastError + ")" : "  - OK"));
+            if (Injector.Failures > 0) { Warn("SendInput bi chan. Thu: VAssist.exe --admin"); ok = false; }
             else if (ok) Console.WriteLine(" KET LUAN: lich dung moi truong hop, chinh xac duoi 1 ms.\n" +
                                            "           Sai so con lai nam o frame cua game -> xem --probe.");
             else Warn("Co truong hop SAI/LECH. May dang tai nang? Dong bot ung dung roi chay lai.");
             return ok ? 0 : 1;
+        }
+
+        // [5]..[9] chain. Click "tay" o day = goi OnTrigger() / OnInput() y nhu hook
+        // goi, nen kiem tra ca chuyen NUOT hay DE QUA. Tool bam F23 thay chuot phai.
+        private static bool ChainTests(int D, int tail)
+        {
+            bool ok = true;
+            _cfg.From = StartFrom.Down;
+            int N = Thread.VolatileRead(ref _nextMs);
+            double gap = Math.Max(N, _cfg.BurstMs);     // tool khong click khi V con dang giu
+            int cyc = (int)Math.Ceiling(D + gap);
+
+            // [5] buffer: click, roi click them MOT lan trong luc dang chem
+            {
+                _cfg.Chain = ChainMode.Buffer;
+                ClearFires(); ClearChains();
+                long t0 = Stopwatch.GetTimestamp();
+                bool e1 = OnTrigger(true, t0);                              // luc ranh -> vao game
+                Thread.Sleep(30);
+                bool e2 = OnTrigger(false, Stopwatch.GetTimestamp());
+                Thread.Sleep(D / 2);
+                bool e3 = OnTrigger(true, Stopwatch.GetTimestamp());        // dang chem -> vao game, va nho
+                Thread.Sleep(30);
+                bool e4 = OnTrigger(false, Stopwatch.GetTimestamp());
+                Thread.Sleep(2 * cyc + tail);
+                List<FireRec> f = TakeFires();
+                List<double> c = TakeChains();
+                bool good = !e1 && !e2 && !e3 && !e4 && f.Count == 2 && c.Count == 1;
+                double v1 = 0, nx = 0, v2 = 0;
+                if (good)
+                {
+                    v1 = f[0].DownMs - Ms(t0);
+                    nx = c[0] - f[0].DownMs;
+                    v2 = f[1].DownMs - c[0];
+                    good = Near(v1, D) && Near(nx, gap) && Near(v2, D);
+                }
+                if (!good) ok = false;
+                Console.WriteLine(F(" [5] chain = buffer, next_ms = {0}: click, roi click them 1 lan luc dang chem", N));
+                Console.WriteLine(good
+                    ? F("     {0} +{1:0.00} -> tool click +{2:0.00} sau {0} -> {0} +{3:0.00} -> het vong  -> DUNG",
+                        _cfg.EmitKey, v1, nx, v2)
+                    : F("     click luc ranh: {0}   click luc chem: {1}   {2} {3} lan   tool click {4} lan" +
+                        "   (phai: de qua / de qua / 2 / 1)   {2} +{5:0.00} -> click +{6:0.00} -> {2} +{7:0.00}" +
+                        " (phai {8} / {9:0} / {8}, tre toi da 2 ms)  -> SAI",
+                        !e1 && !e2 ? "de qua" : "NUOT", !e3 && !e4 ? "de qua" : "NUOT", _cfg.EmitKey, f.Count, c.Count,
+                        v1, nx, v2, D, gap));
+            }
+
+            // [6] hold: giu 2.5 vong roi buong -> 3 vong, vong dang chay van xong
+            {
+                _cfg.Chain = ChainMode.Hold;
+                ClearFires(); ClearChains();
+                long t0 = Stopwatch.GetTimestamp();
+                bool h1 = OnTrigger(true, t0);
+                Thread.Sleep(cyc * 5 / 2);
+                bool h2 = OnTrigger(false, Stopwatch.GetTimestamp());
+                Thread.Sleep(cyc + tail);
+                List<FireRec> f = TakeFires();
+                List<double> c = TakeChains();
+                bool good = h1 && h2 && f.Count == 3 && c.Count == 3;
+                double first = 0;
+                if (good)
+                {
+                    first = c[0] - Ms(t0);
+                    good = first >= 0 && first <= 2.0;
+                    for (int i = 0; i < 3 && good; i++)
+                    {
+                        if (!Near(f[i].DownMs - c[i], D)) good = false;
+                        if (i < 2 && !Near(c[i + 1] - f[i].DownMs, gap)) good = false;
+                    }
+                }
+                if (!good) ok = false;
+                Console.WriteLine(F(" [6] chain = hold: giu {0} ms (2.5 vong) roi buong", cyc * 5 / 2));
+                Console.WriteLine(good
+                    ? F("     tool click ngay (+{0:0.00} ms), 3 vong x {1} ms, buong -> xong vong dang chay thi dung  -> DUNG",
+                        first, cyc)
+                    : F("     nuot nhan/nha: {0}/{1}   {2} {3} lan   tool click {4} lan   (phai: co/co, 3, 3)  -> SAI",
+                        h1 ? "co" : "KHONG", h2 ? "co" : "KHONG", _cfg.EmitKey, f.Count, c.Count));
+            }
+
+            // [7] tat tool sau V, truoc moc chem tiep -> click dang nho bi bo
+            if (gap - _cfg.BurstMs >= 20)
+            {
+                _cfg.Chain = ChainMode.Buffer;
+                ClearFires(); ClearChains();
+                long t0 = Stopwatch.GetTimestamp();
+                OnTrigger(true, t0);
+                OnTrigger(false, t0);
+                Thread.Sleep(D / 2);
+                OnTrigger(true, Stopwatch.GetTimestamp());
+                OnTrigger(false, Stopwatch.GetTimestamp());
+                SleepUntil(Ms(t0) + D + (_cfg.BurstMs + gap) / 2);
+                _armed = false;
+                CancelPending(null);
+                Thread.Sleep(cyc + tail);
+                _armed = true;
+                List<FireRec> f = TakeFires();
+                List<double> c = TakeChains();
+                bool good = f.Count == 1 && c.Count == 0;
+                if (!good) ok = false;
+                Console.WriteLine(" [7] tat tool sau " + _cfg.EmitKey + ", truoc moc chem tiep");
+                Console.WriteLine(good
+                    ? "     " + _cfg.EmitKey + " 1 lan, tool khong click  -> DUNG"
+                    : F("     {0} {1} lan, tool click {2} lan (phai 1 / 0)  -> SAI", _cfg.EmitKey, f.Count, c.Count));
+            }
+            else Console.WriteLine(" [7] bo qua: next_ms qua sat luc nha " + _cfg.EmitKey + ", khong chen lenh tat vao giua duoc.");
+
+            if (_cfg.VButton.IsNone)
+            {
+                Console.WriteLine(" [8..9] bo qua: v_button = NONE.");
+                return ok;
+            }
+            int vb = _cfg.VButton.Vk;
+
+            // [8] v_button = V (o day F24). Tool TAT: nut de qua. Tool BAT: nut bi nuot,
+            //     moi lan nhan = mot cu cham V dai hold_ms, du click nhanh hay giu lau.
+            //     Ban tu bam V giua nhat chem -> tool bo V cua no + huy chem tiep; bam sau
+            //     V cua tool -> huy chem tiep; bam V roi click phai -> chem tiep dung V
+            //     cua ban + next_ms.
+            {
+                _cfg.Chain = ChainMode.Buffer;
+                double H = _cfg.HoldMs;
+
+                _armed = false;
+                ClearUserV();
+                bool off = OnInput(vb, true, Stopwatch.GetTimestamp(), false);
+                off |= OnInput(vb, false, Stopwatch.GetTimestamp(), false);
+                bool offOk = !off && TakeUserVDown().Count == 0;
+                _armed = true;
+
+                // click nhanh 5 ms hay giu nut 120 ms -> deu la MOT cu cham V dai hold_ms
+                ClearUserV();
+                bool idle = OnInput(vb, true, Stopwatch.GetTimestamp(), false);
+                Thread.Sleep(5);
+                idle &= OnInput(vb, false, Stopwatch.GetTimestamp(), false);
+                Thread.Sleep((int)H + 60);
+                OnInput(vb, true, Stopwatch.GetTimestamp(), false);
+                Thread.Sleep(120);
+                OnInput(vb, false, Stopwatch.GetTimestamp(), false);
+                Thread.Sleep(30);
+                List<double> ud = TakeUserVDown(), uu = TakeUserVUp();
+                double quick = -1, slow = -1;
+                if (ud.Count == 2 && uu.Count == 2) { quick = uu[0] - ud[0]; slow = uu[1] - ud[1]; }
+                bool idleOk = idle && quick >= H - 0.5 && quick <= H + 25 && slow >= H - 0.5 && slow <= H + 25;
+
+                // a) click, click nho, bam v_button giua nhat chem (truoc V cua tool)
+                ClearFires(); ClearChains();
+                long t0 = Stopwatch.GetTimestamp();
+                OnTrigger(true, t0);
+                OnTrigger(false, t0);
+                Thread.Sleep(D / 3);
+                OnTrigger(true, Stopwatch.GetTimestamp());
+                OnTrigger(false, Stopwatch.GetTimestamp());
+                Thread.Sleep(D / 3);
+                OnInput(vb, true, Stopwatch.GetTimestamp(), false);
+                OnInput(vb, false, Stopwatch.GetTimestamp(), false);
+                Thread.Sleep(cyc + tail);
+                List<FireRec> fa = TakeFires();
+                List<double> ca = TakeChains();
+                bool aOk = fa.Count == 0 && ca.Count == 0;
+
+                // b) nhu a) nhung bam SAU V cua tool, truoc moc chem tiep
+                bool bOk = true;
+                int fbN = -1, cbN = -1;
+                if (gap - _cfg.BurstMs >= 20)
+                {
+                    ClearFires(); ClearChains();
+                    t0 = Stopwatch.GetTimestamp();
+                    OnTrigger(true, t0);
+                    OnTrigger(false, t0);
+                    Thread.Sleep(D / 3);
+                    OnTrigger(true, Stopwatch.GetTimestamp());
+                    OnTrigger(false, Stopwatch.GetTimestamp());
+                    SleepUntil(Ms(t0) + D + (_cfg.BurstMs + gap) / 2);
+                    OnInput(vb, true, Stopwatch.GetTimestamp(), false);
+                    OnInput(vb, false, Stopwatch.GetTimestamp(), false);
+                    Thread.Sleep(cyc + tail);
+                    fbN = TakeFires().Count;
+                    cbN = TakeChains().Count;
+                    bOk = fbN == 1 && cbN == 0;
+                }
+
+                // c) bam v_button giua nhat chem roi click phai lai -> tool click chem tiep
+                //    dung V CUA BAN + next_ms (khong cho lich cu), nhat moi tool lai bam V.
+                bool cOk = true;
+                int fcN = -1, ccN = -1;
+                double cAt = double.NaN;
+                if (N >= 20)
+                {
+                    ClearFires(); ClearChains(); ClearUserV();
+                    t0 = Stopwatch.GetTimestamp();
+                    OnTrigger(true, t0);
+                    OnTrigger(false, t0);
+                    Thread.Sleep(D / 3);
+                    OnTrigger(true, Stopwatch.GetTimestamp());
+                    OnTrigger(false, Stopwatch.GetTimestamp());
+                    Thread.Sleep(D / 4);
+                    long tv = Stopwatch.GetTimestamp();
+                    OnInput(vb, true, tv, false);
+                    OnInput(vb, false, Stopwatch.GetTimestamp(), false);
+                    SleepUntil(Ms(tv) + N / 2.0);                             // click phai sau V, truoc moc
+                    OnTrigger(true, Stopwatch.GetTimestamp());
+                    OnTrigger(false, Stopwatch.GetTimestamp());
+                    Thread.Sleep(cyc + N + tail);
+                    List<FireRec> fc = TakeFires();
+                    List<double> cc = TakeChains();
+                    fcN = fc.Count;
+                    ccN = cc.Count;
+                    if (ccN == 1) cAt = cc[0] - Ms(tv);
+                    cOk = fcN == 1 && ccN == 1 && Near(cAt, N);
+                }
+
+                bool good = offOk && idleOk && aOk && bOk && cOk;
+                if (!good) ok = false;
+                Console.WriteLine(F(" [8] v_button = {0} -> {1}, chain = buffer", _cfg.VButton, _cfg.EmitKey));
+                if (good)
+                {
+                    Console.WriteLine(F("     tool TAT: {0} de qua | tool BAT: {0} bi nuot, game nhan {1}", _cfg.VButton, _cfg.EmitKey));
+                    Console.WriteLine(F("     click 5 ms -> {0} cham {1:0.0} ms | giu nut 120 ms -> van mot {0} cham {2:0.0} ms" +
+                                        " (hold_ms {3:0})", _cfg.EmitKey, quick, slow, H));
+                    Console.WriteLine(F("     bam giua nhat chem: tool bo {0} cua no, khong chem tiep | bam sau {0} cua tool:" +
+                                        " khong chem tiep", _cfg.EmitKey));
+                    Console.WriteLine(double.IsNaN(cAt)
+                        ? "     (bo qua phan click phai lai: next_ms < 20)  -> DUNG"
+                        : F("     bam roi click phai: tool click chem tiep +{0:0.00} ms sau {1} CUA BAN, nhat moi lai co {1}" +
+                            "  -> DUNG", cAt, _cfg.EmitKey));
+                }
+                else
+                    Console.WriteLine(F("     tool TAT de qua: {0}   {1} cham: click nhanh {2:0.0} / giu nut {3:0.0} ms (phai ~{4:0} / ~{4:0})" +
+                                        "   a) {1} {5} / click {6} (phai 0/0)   b) {1} {7} / click {8} (phai 1/0)" +
+                                        "   c) {1} {9} / click {10} o +{11:0.0} (phai 1/1 o +{12})  -> SAI",
+                        offOk ? "co" : "KHONG", _cfg.EmitKey, quick, slow, H,
+                        fa.Count, ca.Count, fbN, cbN, fcN, ccN, cAt, N));
+            }
+
+            // [9] hold: dang giu chuot phai thi bam v_button -> tool bo V cua nhat dang chem,
+            //     xong vong do la dung du van giu.
+            {
+                _cfg.Chain = ChainMode.Hold;
+                ClearFires(); ClearChains();
+                long t0 = Stopwatch.GetTimestamp();
+                OnTrigger(true, t0);
+                Thread.Sleep(cyc * 3 / 2);                                     // giua vong 2, V cua no chua bam
+                OnInput(vb, true, Stopwatch.GetTimestamp(), false);
+                OnInput(vb, false, Stopwatch.GetTimestamp(), false);
+                Thread.Sleep(cyc * 3 / 2);                                     // van giu chuot
+                bool rel = OnTrigger(false, Stopwatch.GetTimestamp());
+                Thread.Sleep(tail);
+                List<FireRec> f = TakeFires();
+                List<double> c = TakeChains();
+                bool good = rel && f.Count == 1 && c.Count == 2;
+                if (!good) ok = false;
+                Console.WriteLine(F(" [9] chain = hold: dang giu {0} thi bam {1}", _cfg.TriggerKey, _cfg.VButton));
+                Console.WriteLine(good
+                    ? F("     2 vong, {0} vong 2 bo (ban da bam), xong vong 2 thi dung du van giu  -> DUNG", _cfg.EmitKey)
+                    : F("     {0} {1} lan, tool click {2} lan (phai 1/2)   nuot lan nha chuot: {3}  -> SAI",
+                        _cfg.EmitKey, f.Count, c.Count, rel ? "co" : "KHONG"));
+            }
+
+            return ok;
+        }
+
+        // [10] buffer: nhan chuot phai trong luc vong chay va GIU qua moc chem tiep -> cu
+        //      giu vao game NGAY (khong bi nuot), tool khong chen click nao. Chi click
+        //      (nha truoc moc) -> tool click lai dung moc, dai hold_ms nhu cu.
+        private static bool HoldTests(int D, int tail)
+        {
+            int N = Thread.VolatileRead(ref _nextMs);
+            double gap = Math.Max(N, _cfg.BurstMs);
+            int cyc = (int)Math.Ceiling(D + gap);
+            double H = _cfg.HoldMs;
+            _cfg.Chain = ChainMode.Buffer;
+            _cfg.From = StartFrom.Down;
+
+            // a) nhan giua nhat chem, giu toi 150 ms sau moc roi nha
+            ClearFires(); ClearChains(); ClearTrigUps();
+            long t0 = Stopwatch.GetTimestamp();
+            OnTrigger(true, t0);
+            OnTrigger(false, t0);
+            Thread.Sleep(D / 2);
+            bool eatDown = OnTrigger(true, Stopwatch.GetTimestamp());        // nhan va GIU
+            SleepUntil(Ms(t0) + D + gap + 150);
+            bool eatUp = OnTrigger(false, Stopwatch.GetTimestamp());
+            Thread.Sleep(20);
+            int fa = TakeFires().Count, ca = TakeChains().Count;
+            bool aOk = !eatDown && !eatUp && fa == 1 && ca == 0;
+            Thread.Sleep(tail);
+            ClearFires(); ClearChains(); ClearTrigUps();
+
+            // b) chi click (nha truoc moc) -> tool click dung moc, dai hold_ms
+            t0 = Stopwatch.GetTimestamp();
+            OnTrigger(true, t0);
+            OnTrigger(false, t0);
+            Thread.Sleep(D / 2);
+            OnTrigger(true, Stopwatch.GetTimestamp());
+            OnTrigger(false, Stopwatch.GetTimestamp());
+            SleepUntil(Ms(t0) + D + gap + H + 30);
+            List<double> cb = TakeChains(), ub = TakeTrigUps();
+            double holdB = cb.Count == 1 && ub.Count == 1 ? ub[0] - cb[0] : -1;
+            bool bOk = holdB >= H - 0.5 && holdB <= H + 2.0;
+            Thread.Sleep(cyc + tail);
+            ClearFires(); ClearChains(); ClearTrigUps();
+
+            bool good = aOk && bOk;
+            Console.WriteLine(F(" [10] chain = buffer: nhan {0} trong luc vong chay roi GIU qua moc chem tiep", _cfg.TriggerKey));
+            Console.WriteLine(good
+                ? F("     giu -> vao game ngay (khong nuot), tool khong chen click | chi click -> tool click lai" +
+                    " dung moc, {0:0.0} ms  -> DUNG", holdB)
+                : F("     giu: nuot nhan/nha {0}/{1} (phai khong/khong), {2} {3} lan, tool click {4} lan (phai 1/0)" +
+                    "   chi click: tool click {5:0.0} ms (phai {6:0})  -> SAI",
+                    eatDown ? "CO" : "khong", eatUp ? "CO" : "khong", _cfg.EmitKey, fa, ca, holdB, H));
+            return good;
+        }
+
+        private static bool Near(double at, double want) { return at >= want - 0.01 && at <= want + 2.0; }
+
+        private static void ClearTrigUps() { lock (_trigUps) _trigUps.Clear(); }
+
+        private static List<double> TakeTrigUps()
+        {
+            lock (_trigUps) { var l = new List<double>(_trigUps); _trigUps.Clear(); return l; }
+        }
+
+        private static void ClearUserV()
+        {
+            lock (_userVDown) _userVDown.Clear();
+            lock (_userVUp) _userVUp.Clear();
+        }
+
+        private static List<double> TakeUserVDown()
+        {
+            lock (_userVDown) { var l = new List<double>(_userVDown); _userVDown.Clear(); return l; }
+        }
+
+        private static List<double> TakeUserVUp()
+        {
+            lock (_userVUp) { var l = new List<double>(_userVUp); _userVUp.Clear(); return l; }
+        }
+
+        private static void ClearChains() { lock (_chains) _chains.Clear(); }
+
+        private static List<double> TakeChains()
+        {
+            lock (_chains)
+            {
+                var l = new List<double>(_chains);
+                _chains.Clear();
+                return l;
+            }
         }
 
         private static void ClearFires() { lock (_fires) _fires.Clear(); }

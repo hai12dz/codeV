@@ -8,10 +8,13 @@
 //                             lenh khac bi bo qua (hoac cat ngang nhat chem).
 //     V sau khi chem xong  -> AN. Tre bao nhieu ms = thoi gian phi.
 //     chuot phai trong luc dang chem -> game bo qua (dao dang ban).
+//     V an roi thi V cung co animation rieng (khoa v_lock_ms): chuot phai
+//     trong luc do cung bi bo qua. Day la cai next_ms cua VAssist phai vuot.
 //
 //  Phim:
 //     chuot phai  chem               V            lenh can do
 //     UP / DOWN   slash_ms +-10      PGUP / PGDN  slash_ms +-50
+//     LEFT/RIGHT  v_lock_ms +-10     (khoa sau V; 0 = V khong khoa gi)
 //     F5  doc input: LATCH (moi message) <-> POLL (chup trang thai moi frame)
 //     F7  fps khi o POLL: 30 / 60 / 100 / 144
 //     F9  xoa so lieu
@@ -39,9 +42,12 @@ namespace VTestbed
         public double VDownAt = double.NaN, VUpAt = double.NaN, VSeenAt = double.NaN;
         public Verdict Result = Verdict.Waiting;
         public int BusyClicks;            // click them trong luc dang chem - game bo qua
+        public int LockClicks;            // click trong luc V dang chay (khoa cua V) - game bo qua
         public bool Poll;
         public int Fps;
         public int SlashMs;
+        public int VLockMs;               // V an thi khoa them bao lau
+        public double Wait = double.NaN;  // nhat nay bat dau tre bao lau sau khi het khoa V cua nhat truoc
 
         public bool HasV { get { return !double.IsNaN(VDownAt); } }
         public double Interval { get { return VDownAt - ClickAt; } }   // click -> V, dong ho that
@@ -58,6 +64,7 @@ namespace VTestbed
         private readonly List<Attempt> _hist = new List<Attempt>();
         private Attempt _cur;
         private int _slashMs = 680;
+        private int _vLockMs = 150;
         private bool _poll;
         private int _fps = 60;
         private int _loneV;
@@ -71,6 +78,7 @@ namespace VTestbed
         private static readonly Color OkC = Color.FromArgb(52, 211, 153);
         private static readonly Color BadC = Color.FromArgb(232, 86, 86);
         private static readonly Color WarnC = Color.FromArgb(250, 204, 21);
+        private static readonly Color LockC = Color.FromArgb(167, 139, 250);
 
         private readonly Font _f = new Font("Consolas", 9.5f);
         private readonly Font _fMid = new Font("Consolas", 11f, FontStyle.Bold);
@@ -139,6 +147,10 @@ namespace VTestbed
             // Dao dang chem: game bo qua click, khong chem chong len.
             if (_cur != null && seen < _cur.SlashEnd) { _cur.BusyClicks++; Invalidate(); return; }
 
+            // V vua an va dang chay (khoa rieng cua V): game cung bo qua click.
+            double lockEnd = _cur != null ? VLockEnd(_cur) : double.NaN;
+            if (!double.IsNaN(lockEnd) && seen < lockEnd) { _cur.LockClicks++; Invalidate(); return; }
+
             if (_cur != null && _cur.Result == Verdict.Waiting)
             {
                 if (_cur.HasV) Resolve(_cur, _cur.Poll ? NextFrame(_cur.VDownAt, _cur.Fps) : _cur.VDownAt);
@@ -150,10 +162,26 @@ namespace VTestbed
             a.Poll = poll;
             a.Fps = fps;
             a.SlashMs = _slashMs;
+            a.VLockMs = _vLockMs;
             a.SlashStart = seen;
             a.SlashEnd = seen + _slashMs;
+            if (!double.IsNaN(lockEnd)) a.Wait = seen - lockEnd;
             _cur = a;
             Invalidate();
+        }
+
+        // Luc het khoa cua V cua attempt a. NaN = V khong an (chua bam, bi nuot,
+        // bo sot) -> khong co khoa nao, chem xong la chem tiep duoc.
+        private static double VLockEnd(Attempt a)
+        {
+            if (!a.HasV) return double.NaN;
+            double seen;
+            if (a.Result == Verdict.Ok) seen = a.VSeenAt;
+            else if (a.Result == Verdict.Waiting)
+                seen = a.Poll ? NextFrame(a.VDownAt, a.Fps) : a.VDownAt;   // POLL, V dang giu: frame ke tiep se thay
+            else return double.NaN;
+            if (seen < a.SlashEnd) return double.NaN;
+            return seen + a.VLockMs;
         }
 
         private void HandleVDown(double t)
@@ -211,6 +239,8 @@ namespace VTestbed
                 case Keys.Down: SetSlash(_slashMs - 10); return true;
                 case Keys.PageUp: SetSlash(_slashMs + 50); return true;
                 case Keys.PageDown: SetSlash(_slashMs - 50); return true;
+                case Keys.Right: _vLockMs = Math.Min(2000, _vLockMs + 10); Invalidate(); return true;
+                case Keys.Left: _vLockMs = Math.Max(0, _vLockMs - 10); Invalidate(); return true;
                 case Keys.F5: _poll = !_poll; Invalidate(); return true;
                 case Keys.F7:
                     {
@@ -247,8 +277,8 @@ namespace VTestbed
             DrawVerdict(g, new Rectangle(14, 280, 460, 160), _cur);
             DrawStats(g, new Rectangle(486, 280, 460, 160));
             DrawHistory(g, new Rectangle(14, 452, 932, 136));
-            Put(g, "chuot phai = chem   V = lenh   UP/DOWN +-10 ms   PGUP/PGDN +-50 ms   " +
-                   "F5 LATCH<->POLL   F7 fps   F9 xoa so lieu", _f, Dim, 16, 598);
+            Put(g, "chuot phai = chem   V = lenh   UP/DOWN chem +-10   PGUP/PGDN +-50   " +
+                   "LEFT/RIGHT khoa V +-10   F5 LATCH/POLL   F7 fps   F9 xoa", _f, Dim, 16, 598);
         }
 
         private static void Box(Graphics g, Rectangle r)
@@ -280,9 +310,10 @@ namespace VTestbed
             bool focused = Form.ActiveForm == this;
             Put(g, "VTestbed - thu VAssist truoc khi vao game", _fMid, OkC, r.X + 12, r.Y + 8);
             Put(g, F("nhat chem {0} ms", _slashMs), _fMid, SlashC, r.X + 12, r.Y + 34);
+            Put(g, F("V khoa {0} ms", _vLockMs), _fMid, LockC, r.X + 170, r.Y + 34);
             Put(g, "doc input: " + (_poll ? F("POLL {0} fps ({1:0.0} ms/frame)", _fps, 1000.0 / _fps)
                                           : "LATCH (moi message, khong tre)"),
-                _f, _poll ? WarnC : Fg, r.X + 230, r.Y + 37);
+                _f, _poll ? WarnC : Fg, r.X + 300, r.Y + 37);
             Put(g, focused ? "focus: CO" : "focus: KHONG - click vao day", _f, focused ? OkC : BadC,
                 r.Right - 240, r.Y + 37);
         }
@@ -303,6 +334,8 @@ namespace VTestbed
             double end = a.SlashEnd - a.ClickAt;
             if (a.HasV) end = Math.Max(end, (double.IsNaN(a.VUpAt) ? now : a.VUpAt) - a.ClickAt);
             else if (a.Result == Verdict.Waiting) end = Math.Max(end, now - a.ClickAt);
+            double lockEnd = VLockEnd(a);
+            if (!double.IsNaN(lockEnd)) end = Math.Max(end, lockEnd - a.ClickAt);
             double span = Math.Max(300, end * 1.15);
 
             float x0 = r.X + 28, x1 = r.Right - 28, w = x1 - x0;
@@ -345,6 +378,16 @@ namespace VTestbed
             // Chem xong
             using (var p = new Pen(SlashC, 2f)) g.DrawLine(p, ex, yBar - 6, ex, yBar + hBar);
             Put(g, F("chem xong +{0:0.0}", a.SlashEnd - a.ClickAt), _f, SlashC, ex - 70, yBar - 30);
+
+            // V an -> V chay animation rieng: click chem tiep vao vung nay cung bi bo qua.
+            if (!double.IsNaN(lockEnd))
+            {
+                float lx0 = X(lockEnd - a.VLockMs - a.ClickAt), lx1 = X(lockEnd - a.ClickAt);
+                using (var b = new SolidBrush(Color.FromArgb(70, LockC)))
+                    g.FillRectangle(b, lx0, yBar, Math.Max(1, lx1 - lx0), hBar);
+                if (lx1 - lx0 > 80) Put(g, "V dang chay", _f, LockC, lx0 + 6, yBar + 12);
+                using (var p = new Pen(LockC, 2f)) g.DrawLine(p, lx1, yBar - 6, lx1, yBar + hBar);
+            }
 
             // V
             if (a.HasV)
@@ -418,8 +461,9 @@ namespace VTestbed
             if (a.HasV)
                 Put(g, F("click -> V {0:0.0} ms{1}", a.Interval,
                          double.IsNaN(a.VUpAt) ? "" : F("    giu V {0:0.0} ms", a.Hold)), _f, Dim, r.X + 14, r.Y + 120);
-            if (a.BusyClicks > 0)
-                Put(g, F("+{0} click trong luc chem (game bo qua)", a.BusyClicks), _f, Dim, r.X + 14, r.Y + 138);
+            if (a.BusyClicks > 0 || a.LockClicks > 0)
+                Put(g, F("game bo qua: {0} click luc chem, {1} click luc V chay", a.BusyClicks, a.LockClicks),
+                    _f, Dim, r.X + 14, r.Y + 138);
         }
 
         private void DrawStats(Graphics g, Rectangle r)
@@ -428,7 +472,8 @@ namespace VTestbed
             Put(g, "TONG KET", _f, Dim, r.X + 12, r.Y + 8);
             int ok = 0, early = 0, miss = 0, nov = 0;
             double lateSum = 0, s = 0, s2 = 0, mn = double.MaxValue, mx = double.MinValue;
-            int nIv = 0;
+            int nIv = 0, nWait = 0, lockClicks = 0;
+            double waitSum = 0;
             foreach (Attempt a in _hist)
             {
                 switch (a.Result)
@@ -445,7 +490,10 @@ namespace VTestbed
                     if (v < mn) mn = v;
                     if (v > mx) mx = v;
                 }
+                if (!double.IsNaN(a.Wait)) { waitSum += a.Wait; nWait++; }
+                lockClicks += a.LockClicks;
             }
+            if (_cur != null && _cur.Result == Verdict.Waiting) lockClicks += _cur.LockClicks;   // chua vao lich su
 
             int y = r.Y + 28;
             Put(g, F("AN {0}", ok), _fMid, ok > 0 ? OkC : Dim, r.X + 14, y);
@@ -466,12 +514,21 @@ namespace VTestbed
                 Put(g, F("khi AN     : tre tb {0:0.0} ms sau khi chem xong", lateSum / ok), _f, Fg, r.X + 14, y);
                 y += 20;
             }
-            if (_loneV > 0) Put(g, F("V khong kem click (bo qua): {0}", _loneV), _f, Dim, r.X + 14, y);
+            if (nWait > 0)
+            {
+                Put(g, F("chem tiep  : tb {0:0.0} ms sau khi V het khoa ({1} lan)", waitSum / nWait, nWait),
+                    _f, Fg, r.X + 14, y);
+                y += 20;
+            }
+            if (_loneV > 0 || lockClicks > 0)
+                Put(g, F("V le (khong kem nhat chem): {0}   click luc V chay: {1}", _loneV, lockClicks),
+                    _f, Dim, r.X + 14, y);
 
             string tip;
             Color tc;
             if (early > 0) { tip = "Co V den som -> TANG delay_ms cua VAssist."; tc = BadC; }
             else if (miss > 0) { tip = "Co V bi bo sot -> tang hold_ms."; tc = WarnC; }
+            else if (_loneV > 0) { tip = "Co V le: click chem tiep roi vao luc V con chay -> TANG next_ms."; tc = WarnC; }
             else if (ok > 0 && lateSum / ok > 25) { tip = F("An het, du tb {0:0} ms -> co the GIAM delay_ms.", lateSum / ok); tc = OkC; }
             else if (ok > 0) { tip = "An het, vua khit."; tc = OkC; }
             else { tip = "Chua co so lieu."; tc = Dim; }
@@ -497,7 +554,8 @@ namespace VTestbed
                 }
                 string iv = a.HasV ? F("click -> V {0,7:0.0} ms", a.Interval) : new string(' ', 21);
                 string mode = a.Poll ? F("POLL {0}", a.Fps) : "LATCH";
-                Put(g, F("#{0,-4} chem {1,4} ms   {2,-8}   {3}    {4}", i + 1, a.SlashMs, mode, iv, what),
+                string wait = double.IsNaN(a.Wait) ? "" : F("   (vao {0:0} ms sau khoa V)", a.Wait);
+                Put(g, F("#{0,-4} chem {1,4} ms   {2,-8}   {3}    {4}{5}", i + 1, a.SlashMs, mode, iv, what, wait),
                     _f, ColorOf(a.Result), r.X + 14, y);
                 y += 20;
             }
