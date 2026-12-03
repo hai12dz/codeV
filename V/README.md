@@ -182,14 +182,9 @@ Console ghi `[nhat dau: delay_first_ms]` hay `[nhat noi: delay_ms]` sau mỗi V,
 
 `chain = hold` thêm một điều: **giữ** chuột phải là chém liên tục, buông tay thì xong vòng đang chạy rồi dừng. Ở chế độ này game chỉ thấy click của tool, kể cả cú đầu.
 
-**Chuột trái = V** (`v_button = MOUSE1`). Khi tool BẬT và đang ở trong game, chuột trái **luôn** là phím V: game nhận V ngay lúc bạn nhấn, không nhận chuột trái. **Mỗi lần nhấn = một cú chạm V**: V xuống ngay, tự nhả sau `hold_ms` (giống hệt V của tool), giữ chuột trái lâu cũng chỉ ra một V. Spam chuột trái là spam V.
+**Chuột trái = gõ phím V** (`v_button = MOUSE1`). Khi tool BẬT và đang ở trong game, click chuột trái y như bạn gõ V trên bàn phím: game nhận V ngay lúc bạn nhấn, không nhận chuột trái. Mỗi lần nhấn là một cú chạm V (V xuống ngay, tự nhả sau `hold_ms`), giữ chuột trái lâu cũng chỉ ra một V. Spam chuột trái là spam V.
 
-**Bạn tự bấm V** (bằng chuột trái, hay phím V thật) **thì V của nhát đó là của bạn:**
-
-- V của tool cho nhát đang chém mà chưa bấm thì tool **bỏ ngay**, để không ra V đôi.
-- Cú chém tiếp đã nhớ bị **hủy**. Ở `hold`, đang giữ chuột phải thì dừng luôn.
-- Mốc chém tiếp **tính lại từ V của bạn**: `next_ms` sau V của bạn chứ không chờ lịch cũ của tool. Click phải sau V thì tool click chém tiếp đúng mốc đó; không click thì hết vòng, chuột phải về lại bình thường. Thấy chuột phải sau V hơi trễ thì hạ `next_ms` (`NUMSLASH`).
-- Cái bấm sau cùng trước mốc chém tiếp thắng. Ví dụ địch chạy xa thì click trái; địch quay lại thì click phải.
+**Hai V tách biệt hoàn toàn:** V tự động là V tool bấm sau mỗi nhát chém phải; V chuột trái (hay phím V thật) là V bạn chủ động bấm. Bạn bấm V lúc nào cũng không làm đổi lịch V tự động, không hủy chém tiếp, không đụng vào gì của tool. Nhấn đúng lúc V tự động đang giữ thì hai cú gộp thành một lần bấm (game không phân biệt được hai lần nhấn cùng một phím cùng lúc).
 
 Lưu ý: tool BẬT thì chuột trái **không bắn, không chém nhẹ, không click được menu** trong game. Cầm súng hay mở menu thì tắt tool (`F8`), hoặc đặt `arm_keys` / `disarm_keys` (mục 6) cho tool tự tắt khi đổi súng. Tool tắt hoặc đang ở cửa sổ khác thì chuột trái bình thường. Không muốn đổi nút thì `v_button = NONE`.
 
@@ -255,7 +250,7 @@ Cầm súng, chuột phải là ngắm. Tool vẫn bấm V sau mỗi lần ngắ
 - **V có hai người bấm (tool và bạn qua `v_button`) mà không giẫm nhau.** V chỉ được nhấn xuống khi chưa ai giữ, chỉ được nhả khi không còn ai giữ. Nhờ vậy cú chạm V của bạn không cắt ngắn V của tool xuống dưới 1 frame, và ngược lại.
 - **Chuột phải tool giữ theo bạn không bao giờ kẹt.** Mọi lần nhả đi qua một chỗ, gọi lần hai không làm gì. Bạn nhả đúng lúc tool đang nhấn xuống thì thread bắn nhả sau khi nhấn xong, không bao giờ nhả trước khi nhấn. Hook lỡ mất lần nhả (UAC, khoá màn hình) thì lần nhấn kế tiếp nhả ra trước; thoát (`F12`, Ctrl+C) cũng nhả.
 - **`v_button`: cú chạm V tự nhả sau `hold_ms`**, không phụ thuộc lúc bạn nhả nút, nên V không bao giờ bị kẹt kể cả khi tắt tool hay alt-tab giữa chừng. Lần nhả nút luôn theo lần nhấn: nhấn đã bị nuốt thì nhả cũng bị nuốt.
-- **V của tool và V của `v_button` đều mang chữ ký**, nên hook không tưởng đó là bạn bấm V. Chỉ phím V thật và `v_button` mới tính là "bạn tự bấm V".
+- **V của tool và V của `v_button` đều mang chữ ký**, nên hook không bao giờ tưởng đó là click hay phím của bạn.
 - **Tool chỉ nuốt nút (chuột phải trong vòng, `v_button`) khi cửa sổ game đang ở trước.** Hook so pid cửa sổ với pid game đã xác nhận, không hỏi tên process (chậm). Alt-tab sang Discord giữa vòng thì chuột phải ở Discord vẫn bình thường.
 
 `--selftest` chạy đúng thread bắn và bộ lịch thật, chỉ thay click bằng lệnh gọi trực tiếp, V bằng F24, và cú click chém tiếp của chain bằng F23:
@@ -281,10 +276,9 @@ Cầm súng, chuột phải là ngắm. Tool vẫn bấm V sau mỗi lần ngắ
  [8] v_button = MOUSE1 -> V, chain = buffer
      tool TAT: MOUSE1 de qua | tool BAT: MOUSE1 bi nuot, game nhan V
      click 5 ms -> V cham 58.4 ms | giu nut 120 ms -> van mot V cham 53.7 ms (hold_ms 50)
-     bam giua nhat chem: tool bo V cua no, khong chem tiep | bam sau V cua tool: khong chem tiep
-     bam roi click phai: tool click chem tiep +200.00 ms sau V CUA BAN, nhat moi lai co V  -> DUNG
+     bam giua nhat chem / sau V cua tool: V ra ngay; V tu dong van +600.00, van chem tiep +50.00 sau V (tach biet)  -> DUNG
  [9] chain = hold: dang giu MOUSE2 thi bam MOUSE1
-     2 vong, V vong 2 bo (ban da bam), xong vong 2 thi dung du van giu  -> DUNG
+     V tay ra ngay, chuoi van 3 vong / 3 V tu dong nhu khong co gi (tach biet)  -> DUNG
  [10] chain = buffer: hai click MOUSE2 sat nhau, roi giu qua moc chem tiep
      click thu hai bi nuot (nhat dau khong bi cat) | giu -> tool nhan va giu 151 ms, nha cung luc ban (+0.57 ms) | nha ngay sau moc -> tool van giu 35.2 ms | chi click -> click 20.8 ms  -> DUNG
  [11] delay_first_ms = 650, delay_ms = 600: click roi click them 1 lan
@@ -367,6 +361,6 @@ Hai tool không giẫm chân nhau:
 | `chain` bật, **không bao giờ** chém tiếp dù `next_ms` đã rất dài | Game bỏ qua click chuột do phần mềm sinh ra | Tool ngoài không qua được → `chain = off` |
 | In `huy chem tiep: con tro chuot dang o ngoai cua so game` | Con trỏ không nằm trên cửa sổ game, click sẽ rơi chỗ khác | Chơi fullscreen, hoặc giữ con trỏ trong cửa sổ game |
 | `v_button = MOUSE1`, tool BẬT mà click trái nhân vật **vẫn chém nhẹ** (thêm cả V) | Game đọc chuột ở tầng hook không chặn được, nên thấy cả chuột trái | Dùng nút chuột bên mà game không gán gì: `v_button = MOUSE4` (hoặc `MOUSE5`) |
-| Click trái mà V lúc ra lúc không | Cú chạm V ngắn hơn 1 frame của game (fps tụt) | Tăng `hold_ms`: đó cũng là độ dài cú chạm V của chuột trái |
+| Click trái mà V lúc ra lúc không | Cú chạm V ngắn hơn nhịp game đọc phím (`hold_ms` quá nhỏ, fps tụt); hoặc bấm lúc dao đang chém, game bỏ qua V (y như gõ phím V tay lúc đó) | Tăng `hold_ms` (≥ 20): đó cũng là độ dài cú chạm V của chuột trái. Bấm lúc đang chém thì do game, giống hệt gõ V |
 
 > Game online coi macro là gian lận. Tool này không che giấu gì cả — dùng ở đâu là tự chịu rủi ro khoá tài khoản.
