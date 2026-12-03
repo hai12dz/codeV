@@ -182,7 +182,9 @@ Console ghi `[nhat dau: delay_first_ms]` hay `[nhat noi: delay_ms]` sau mỗi V,
 
 `chain = hold` thêm một điều: **giữ** chuột phải là chém liên tục, buông tay thì xong vòng đang chạy rồi dừng. Ở chế độ này game chỉ thấy click của tool, kể cả cú đầu.
 
-**Chuột trái = gõ phím V** (`v_button = MOUSE1`). Khi tool BẬT và đang ở trong game, click chuột trái y như bạn gõ V trên bàn phím: game nhận V ngay lúc bạn nhấn, không nhận chuột trái. Mỗi lần nhấn là một cú chạm V (V xuống ngay, tự nhả sau `hold_ms`), giữ chuột trái lâu cũng chỉ ra một V. Spam chuột trái là spam V.
+**Chuột trái = gõ phím V** (`v_button = MOUSE1`). Khi tool BẬT và đang ở trong game, click chuột trái y như bạn gõ V trên bàn phím: game nhận V ngay lúc bạn nhấn, không nhận chuột trái. Mỗi lần nhấn là một cú chạm V: V xuống ngay, tự nhả sau đúng `v_button_ms` (mặc định 40, riêng, không dính `hold_ms`). Giữ chuột trái lâu cũng chỉ ra một V. Spam chuột trái là spam V: hai click cách nhau từ `v_button_ms` trở lên ra hai V riêng. Console in `MOUSE1 -> V (cach lan V truoc .. ms)` mỗi lần, nên thấy được tool có gửi hay không.
+
+Nếu game có **thời gian hồi cho V** (vừa V xong, kể cả V tự động, thì V tiếp theo bị bỏ qua một lúc), click trái cũng bị y như vậy, giống hệt gõ phím V tay. Thử bằng phím V thật cùng nhịp để biết.
 
 **Hai V tách biệt hoàn toàn:** V tự động là V tool bấm sau mỗi nhát chém phải; V chuột trái (hay phím V thật) là V bạn chủ động bấm. Bạn bấm V lúc nào cũng không làm đổi lịch V tự động, không hủy chém tiếp, không đụng vào gì của tool. Nhấn đúng lúc V tự động đang giữ thì hai cú gộp thành một lần bấm (game không phân biệt được hai lần nhấn cùng một phím cùng lúc).
 
@@ -275,7 +277,8 @@ Cầm súng, chuột phải là ngắm. Tool vẫn bấm V sau mỗi lần ngắ
      V 1 lan, tool khong click  -> DUNG
  [8] v_button = MOUSE1 -> V, chain = buffer
      tool TAT: MOUSE1 de qua | tool BAT: MOUSE1 bi nuot, game nhan V
-     click 5 ms -> V cham 58.4 ms | giu nut 120 ms -> van mot V cham 53.7 ms (hold_ms 50)
+     click 5 ms -> V cham 40.3 ms | giu nut 120 ms -> van mot V cham 40.5 ms (v_button_ms 40)
+     2 click cach 60 ms -> 2 lan V rieng, nha 19.7 ms roi moi xuong lai
      bam giua nhat chem / sau V cua tool: V ra ngay; V tu dong van +600.00, van chem tiep +50.00 sau V (tach biet)  -> DUNG
  [9] chain = hold: dang giu MOUSE2 thi bam MOUSE1
      V tay ra ngay, chuoi van 3 vong / 3 V tu dong nhu khong co gi (tach biet)  -> DUNG
@@ -329,7 +332,8 @@ Hai tool không giẫm chân nhau:
 | `chain` | `off` / `buffer` / `hold`: ai lo cú click chém tiếp. Mục 5. |
 | `next_ms` | Từ lúc bấm V tới lúc tool click chém tiếp. = khoá của V + ~1 frame. |
 | `next_up_key`, `next_down_key` | Tune nóng `next_ms`. Mặc định `NUMSTAR` / `NUMSLASH`. |
-| `v_button` | Nút này = phím V khi tool BẬT (vd `MOUSE1` = chuột trái). Bạn tự bấm V thì tool bỏ V của nó và hủy chém tiếp. `NONE` = không đổi. Mục 5. |
+| `v_button` | Nút này = gõ phím V khi tool BẬT (vd `MOUSE1` = chuột trái), tách biệt với V tự động. `NONE` = không đổi. Mục 5. |
+| `v_button_ms` | Mỗi cú V của `v_button` dài bao lâu. Mặc định 40. |
 | `emit_key` | Phím bấm ra. Mặc định `V`. |
 | `hold_ms` | Giữ V bao lâu. Phải > 1 frame. Mặc định 50. |
 | `press_count`, `press_gap_ms` | Bấm V mấy lần, nghỉ giữa các lần. Khoảng nghỉ cũng phải > 1 frame. |
@@ -361,6 +365,7 @@ Hai tool không giẫm chân nhau:
 | `chain` bật, **không bao giờ** chém tiếp dù `next_ms` đã rất dài | Game bỏ qua click chuột do phần mềm sinh ra | Tool ngoài không qua được → `chain = off` |
 | In `huy chem tiep: con tro chuot dang o ngoai cua so game` | Con trỏ không nằm trên cửa sổ game, click sẽ rơi chỗ khác | Chơi fullscreen, hoặc giữ con trỏ trong cửa sổ game |
 | `v_button = MOUSE1`, tool BẬT mà click trái nhân vật **vẫn chém nhẹ** (thêm cả V) | Game đọc chuột ở tầng hook không chặn được, nên thấy cả chuột trái | Dùng nút chuột bên mà game không gán gì: `v_button = MOUSE4` (hoặc `MOUSE5`) |
-| Click trái mà V lúc ra lúc không | Cú chạm V ngắn hơn nhịp game đọc phím (`hold_ms` quá nhỏ, fps tụt); hoặc bấm lúc dao đang chém, game bỏ qua V (y như gõ phím V tay lúc đó) | Tăng `hold_ms` (≥ 20): đó cũng là độ dài cú chạm V của chuột trái. Bấm lúc đang chém thì do game, giống hệt gõ V |
+| Click trái mà V lúc ra lúc không | Console có in `MOUSE1 -> V` mỗi lần mà game vẫn không nhận: game đang chém, hoặc V còn thời gian hồi (vừa V xong, kể cả V tự động). Gõ phím V tay cùng nhịp cũng y vậy | Do game. Tăng `v_button_ms` (50–60) nếu nghi game đọc phím chậm |
+| Console in `MOUSE1 -> V: V dang duoc giu ... gop` | Click khi V trước chưa nhả (click quá nhanh, hoặc trùng V tự động) | Hạ `v_button_ms` nếu click rất nhanh |
 
 > Game online coi macro là gian lận. Tool này không che giấu gì cả — dùng ở đâu là tự chịu rủi ro khoá tài khoản.

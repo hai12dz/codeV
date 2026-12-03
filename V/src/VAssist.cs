@@ -407,6 +407,7 @@ namespace VAssist
         public Bind NextUpKey;
         public Bind NextDownKey;
         public Bind VButton;           // nut nay = V khi tool BAT (vd chuot trai). NONE = khong doi
+        public int VButtonMs;          // moi cu cham V cua v_button dai bao lau (tach khoi hold_ms)
 
         public Bind EmitKey;           // V
         public double HoldMs;
@@ -466,6 +467,7 @@ namespace VAssist
             c.NextUpKey = Keys.Parse(Str(raw, "next_up_key", "NUMSTAR"));
             c.NextDownKey = Keys.Parse(Str(raw, "next_down_key", "NUMSLASH"));
             c.VButton = Keys.Parse(Str(raw, "v_button", "NONE"));
+            c.VButtonMs = (int)Math.Round(Clamp(Num(raw, "v_button_ms", 40), 5, 1000));
 
             c.EmitKey = Keys.Parse(Str(raw, "emit_key", "V"));
             if (c.EmitKey.Kind != BindKind.Key)
@@ -813,10 +815,14 @@ namespace VAssist
         private static readonly object _vLock = new object();
         private static int _vHolders;         // chi doc/ghi trong _vLock
         private static bool _vbHeld;          // lan nhan v_button nay da doi thanh V (chi thread hook dung)
-        // Moi lan nhan v_button = MOT cu cham V: V xuong ngay, tu nha sau hold_ms (nhu V
-        // cua tool), bat ke ban giu nut bao lau. _vbDownTs chi dung trong _vLock.
+        // Moi lan nhan v_button = MOT cu cham V: V xuong ngay, tu nha sau v_button_ms, bat ke
+        // ban giu nut bao lau. Thread "vbutton" nha V dung toi ms (hen gio cua Windows tre toi
+        // ~18 ms -> click nhanh lien tiep thi V cu chua nha, V moi bi gop mat).
+        // _vbDownTs, _lastVDownMs chi dung trong _vLock.
         private static long _vbDownTs;
-        private static readonly Timer _vbTimer = new Timer(VButtonRelease, null, Timeout.Infinite, Timeout.Infinite);
+        private static double _lastVDownMs = -1e9;   // lan cuoi V (bat ke ai bam) xuong that
+        private static readonly AutoResetEvent _vbWake = new AutoResetEvent(false);
+        private static Thread _vbThread;
         private static int _delayMs;          // doc bang Thread.VolatileRead, ghi bang Interlocked
         private static int _delayFirstMs;     // nhu tren. 0 = nhat mo dau dung chung _delayMs
         private static int _nextMs;           // nhu tren
@@ -1014,6 +1020,7 @@ namespace VAssist
             _emitThread.Priority = ThreadPriority.AboveNormal;
             _emitThread.Name = "emit";
             _emitThread.Start();
+            StartVButtonThread();
 
             UpdateTitle();
             Log.Say(_armed
@@ -1127,6 +1134,7 @@ namespace VAssist
             if (why != null) Log.Say(why + " - dang thoat...");
             CancelPending(null);
             _wake.Set();
+            _vbWake.Set();
             if (_mainThreadId != 0)
                 Native.PostThreadMessage(_mainThreadId, Native.WM_QUIT, IntPtr.Zero, IntPtr.Zero);
         }
@@ -1460,7 +1468,13 @@ namespace VAssist
             if (!_armed || !GameFocusedFast()) return false;
             _vbHeld = true;
             Interlocked.Increment(ref _nUserV);
-            UserVTap(ts);                        // V xuong NGAY, ngay trong hook
+            double since;
+            bool merged = UserVTap(ts, out since);   // V xuong NGAY, ngay trong hook
+            if (_cfg.Verbose)
+                Log.Say(merged
+                    ? F("   {0} -> {1}: {1} dang duoc giu (cu truoc / {1} tu dong) -> gop lam mot lan bam", _cfg.VButton, _cfg.EmitKey)
+                    : F("   {0} -> {1}   (cach lan {1} truoc {2})", _cfg.VButton, _cfg.EmitKey,
+                        since > 5000 ? "lau" : F("{0:0} ms", since)));
             return true;
         }
 
@@ -1469,7 +1483,7 @@ namespace VAssist
 
         private static void VPressLocked(int who)
         {
-            if (_vHolders == 0) _emit.Down();
+            if (_vHolders == 0) { _emit.Down(); _lastVDownMs = NowMs(); }
             _vHolders |= who;
         }
 
@@ -1481,28 +1495,65 @@ namespace VAssist
             if (who == V_USER && _record) lock (_userVUp) _userVUp.Add(NowMs());
         }
 
-        // Mot cu cham V: xuong ngay, hen nha sau hold_ms (> 1 frame, nhu V cua tool -
-        // ngan hon thi game doc phim moi frame co the bo sot). Cham lai khi cu truoc
-        // chua nha (spam qua nhanh) thi V giu tiep, nha sau hold_ms tinh tu lan moi.
-        private static void UserVTap(long ts)
+        // Mot cu cham V: xuong ngay; thread vbutton nha dung v_button_ms sau. Tra ve true
+        // neu V dang duoc giu san (cu truoc chua nha / V tu dong dang giu) -> game chi thay
+        // MOT lan bam, khong co lan bam moi. since = cach lan V xuong that gan nhat (ms).
+        private static bool UserVTap(long ts, out double since)
         {
+            bool merged;
             lock (_vLock)
             {
+                since = NowMs() - _lastVDownMs;
+                merged = _vHolders != 0;
                 _vbDownTs = ts;
                 VPressLocked(V_USER);
-                _vbTimer.Change((int)Math.Ceiling(_cfg.HoldMs) + 1, Timeout.Infinite);
             }
+            _vbWake.Set();
             if (_record) lock (_userVDown) _userVDown.Add(Ms(ts));
+            return merged;
         }
 
-        private static void VButtonRelease(object state)
+        // Thread rieng nha V cua v_button dung v_button_ms sau lan nhan cuoi. Ngu bang
+        // WaitOne, 2 ms cuoi spin -> chinh xac toi ms (hen gio Windows tre toi ~18 ms).
+        private static void VButtonLoop()
         {
-            lock (_vLock)
+            Native.timeBeginPeriod(1);
+            try
             {
-                double left = Ms(_vbDownTs) + _cfg.HoldMs - NowMs();
-                if (left > 0) { _vbTimer.Change((int)Math.Ceiling(left) + 1, Timeout.Infinite); return; }
-                VReleaseLocked(V_USER);          // da nha roi (thoat giua chung...) thi khong lam gi
+                while (_running)
+                {
+                    long down;
+                    bool held;
+                    lock (_vLock) { down = _vbDownTs; held = (_vHolders & V_USER) != 0; }
+                    if (!held) { _vbWake.WaitOne(100); continue; }
+                    while (_running)
+                    {
+                        double rem = Ms(down) + _cfg.VButtonMs - NowMs();
+                        if (rem <= 0) break;
+                        if (rem > 3.0) _vbWake.WaitOne((int)(rem - 2.0));
+                        else if (rem > 1.5) Thread.Sleep(1);
+                        else Thread.SpinWait(50);
+                        long d2;
+                        lock (_vLock) d2 = _vbDownTs;
+                        if (d2 != down) down = d2;          // vua co cu cham moi -> tinh lai tu no
+                    }
+                    lock (_vLock)
+                    {
+                        if (_vbDownTs == down && NowMs() >= Ms(down) + _cfg.VButtonMs) VReleaseLocked(V_USER);
+                    }
+                }
             }
+            finally { Native.timeEndPeriod(1); }
+        }
+
+        private static void StartVButtonThread()
+        {
+            if (_cfg.VButton.IsNone || _vbThread != null) return;
+            _vbThread = new Thread(VButtonLoop);
+            _vbThread.IsBackground = true;
+            _vbThread.Priority = ThreadPriority.AboveNormal;
+            _vbThread.Name = "vbutton";
+            _vbThread.Start();
         }
 
         // Hook hoi "game co dang o truoc khong" truoc khi NUOT click. Khong duoc hoi
@@ -2048,7 +2099,6 @@ namespace VAssist
                 if (_emit != null)
                     lock (_vLock)
                     {
-                        _vbTimer.Change(Timeout.Infinite, Timeout.Infinite);
                         if (_vHolders != 0) { _emit.Up(); _vHolders = 0; }
                     }
                 if (_trig != null)
@@ -2517,6 +2567,7 @@ namespace VAssist
             _emitThread.IsBackground = true;
             _emitThread.Priority = ThreadPriority.AboveNormal;
             _emitThread.Start();
+            StartVButtonThread();
             Thread.Sleep(50);
 
             var rnd = new Random(7);
@@ -2779,7 +2830,7 @@ namespace VAssist
             //     cua ban + next_ms.
             {
                 _cfg.Chain = ChainMode.Buffer;
-                double H = _cfg.HoldMs;
+                double H = _cfg.VButtonMs;
 
                 _armed = false;
                 ClearUserV();
@@ -2788,7 +2839,7 @@ namespace VAssist
                 bool offOk = !off && TakeUserVDown().Count == 0;
                 _armed = true;
 
-                // click nhanh 5 ms hay giu nut 120 ms -> deu la MOT cu cham V dai hold_ms
+                // click nhanh 5 ms hay giu nut 120 ms -> deu la MOT cu cham V dai v_button_ms
                 ClearUserV();
                 bool idle = OnInput(vb, true, Stopwatch.GetTimestamp(), false);
                 Thread.Sleep(5);
@@ -2801,7 +2852,24 @@ namespace VAssist
                 List<double> ud = TakeUserVDown(), uu = TakeUserVUp();
                 double quick = -1, slow = -1;
                 if (ud.Count == 2 && uu.Count == 2) { quick = uu[0] - ud[0]; slow = uu[1] - ud[1]; }
-                bool idleOk = idle && quick >= H - 0.5 && quick <= H + 25 && slow >= H - 0.5 && slow <= H + 25;
+                bool idleOk = idle && quick >= H - 0.5 && quick <= H + 2.0 && slow >= H - 0.5 && slow <= H + 2.0;
+
+                // hai click nhanh cach nhau v_button_ms + 20 ms -> HAI lan V rieng (V truoc da nha
+                // truoc khi V sau xuong), khong gop.
+                ClearUserV();
+                long tc1 = Stopwatch.GetTimestamp();
+                OnInput(vb, true, tc1, false);
+                Thread.Sleep(5);
+                OnInput(vb, false, Stopwatch.GetTimestamp(), false);
+                SleepUntil(Ms(tc1) + H + 20);
+                OnInput(vb, true, Stopwatch.GetTimestamp(), false);
+                Thread.Sleep(5);
+                OnInput(vb, false, Stopwatch.GetTimestamp(), false);
+                Thread.Sleep((int)H + 30);
+                List<double> dd = TakeUserVDown(), du = TakeUserVUp();
+                bool twoOk = dd.Count == 2 && du.Count == 2 && du[0] < dd[1];
+                double twoGap = twoOk ? dd[1] - du[0] : -1;
+                idleOk = idleOk && twoOk;
 
                 // a) click, click nho, bam v_button GIUA nhat chem -> V ra NGAY (nhu go phim V),
                 //    V tu dong cua tool van dung luc, chem tiep van xay ra: tach biet hoan toan.
@@ -2852,17 +2920,21 @@ namespace VAssist
                 {
                     Console.WriteLine(F("     tool TAT: {0} de qua | tool BAT: {0} bi nuot, game nhan {1}", _cfg.VButton, _cfg.EmitKey));
                     Console.WriteLine(F("     click 5 ms -> {0} cham {1:0.0} ms | giu nut 120 ms -> van mot {0} cham {2:0.0} ms" +
-                                        " (hold_ms {3:0})", _cfg.EmitKey, quick, slow, H));
+                                        " (v_button_ms {3:0})", _cfg.EmitKey, quick, slow, H));
+                    Console.WriteLine(F("     2 click cach {0:0} ms -> 2 lan {1} rieng, nha {2:0.0} ms roi moi xuong lai",
+                                        H + 20, _cfg.EmitKey, twoGap));
                     Console.WriteLine(F("     bam giua nhat chem / sau {0} cua tool: {0} ra ngay; {0} tu dong van +{1:0.00}," +
                                         " van chem tiep +{2:0.00} sau {0} (tach biet)  -> DUNG", _cfg.EmitKey, atA, nxA));
                 }
                 else
                     Console.WriteLine(F("     tool TAT de qua: {0}   {1} cham: click nhanh {2:0.0} / giu nut {3:0.0} ms (phai ~{4:0} / ~{4:0})" +
+                                        "   2 click nhanh: {16} lan xuong / {17} lan nha (phai 2/2, nha truoc khi xuong lai)" +
                                         "   a) nuot {5}, {1} tay {6} (phai 1), {1} tool {7} o +{8:0.0} (phai 2 o +{9}), click {10}" +
                                         " o +{11:0.0} (phai 1 o +{12:0})   b) {1} tool {13} / click {14} / {1} tay {15}" +
                                         " (phai 2/1/1)  -> SAI",
                         offOk ? "co" : "KHONG", _cfg.EmitKey, quick, slow, H,
-                        eatA ? "co" : "KHONG", userA, fa.Count, atA, D, ca.Count, nxA, gap, fbN, cbN, userB));
+                        eatA ? "co" : "KHONG", userA, fa.Count, atA, D, ca.Count, nxA, gap, fbN, cbN, userB,
+                        dd.Count, du.Count));
             }
 
             // [9] hold: dang giu chuot phai, bam v_button giua vong 2 -> chuoi van chay nhu
