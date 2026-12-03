@@ -165,6 +165,14 @@ t = delay_ms + next_ms     tool tự click chuột phải          -> chém ti�
 - **Vì sao phải nuốt:** game đang chém mà nhận thêm chuột phải có thể bắt đầu lại hoặc cắt ngang nhát đang chém. Để click lọt vào game thì click hai cái sát nhau sẽ làm nhát đầu lúc được lúc không (V của tool tới theo lịch nhát cũ, cắt nhát mới). Nuốt thì game chỉ thấy đúng một cú bấm mỗi vòng.
 - **Giữ thì giữ, click thì click.** Tới mốc chém tiếp mà bạn **vẫn đang giữ**, tool nhấn chuột phải và **giữ theo bạn**: bạn nhả lúc nào tool nhả lúc đó (tối thiểu `hold_ms`). Chỉ click thì tool click `hold_ms`. Nhấn lúc rảnh thì chuột phải vào thẳng game. Cú giữ bắt đầu trong lúc chém chỉ tới game ở mốc `V + next_ms`; muốn nó tới sớm thì tune `next_ms` sát.
 
+**Nhát mở đầu và nhát nối chờ V khác nhau** (`delay_first_ms`). Nhát do chính bạn click (nhát mở đầu) thường cần lâu hơn mới trúng so với nhát do tool click chém tiếp: bắt đầu từ tư thế đứng yên, và lúc đó bạn thường còn đứng xa, trong khi nhát trước đã kéo bạn lại gần. Một `delay_ms` chung thì hoặc nhát đầu bị V cắt mất dame, hoặc mọi nhát nối chậm vô ích. Nên:
+
+- `delay_first_ms`: nhát **bạn** click. Tune bằng `NUM9` (+) / `NUM6` (−).
+- `delay_ms`: nhát **tool** click chém tiếp. Tune bằng `NUMPLUS` / `NUMMINUS`.
+- `delay_first_ms = 0` thì dùng chung `delay_ms`. `chain = off` thì chỉ có `delay_ms`.
+
+Console ghi `[nhat dau: delay_first_ms]` hay `[nhat noi: delay_ms]` sau mỗi V, để biết đang tune cái nào.
+
 `chain = hold` thêm một điều: **giữ** chuột phải là chém liên tục, buông tay thì xong vòng đang chạy rồi dừng. Ở chế độ này game chỉ thấy click của tool, kể cả cú đầu.
 
 **Chuột trái = V** (`v_button = MOUSE1`). Khi tool BẬT và đang ở trong game, chuột trái **luôn** là phím V: game nhận V ngay lúc bạn nhấn, không nhận chuột trái. **Mỗi lần nhấn = một cú chạm V**: V xuống ngay, tự nhả sau `hold_ms` (giống hệt V của tool), giữ chuột trái lâu cũng chỉ ra một V. Spam chuột trái là spam V.
@@ -272,6 +280,8 @@ Cầm súng, chuột phải là ngắm. Tool vẫn bấm V sau mỗi lần ngắ
      2 vong, V vong 2 bo (ban da bam), xong vong 2 thi dung du van giu  -> DUNG
  [10] chain = buffer: hai click MOUSE2 sat nhau, roi giu qua moc chem tiep
      click thu hai bi nuot (nhat dau khong bi cat) | giu -> tool nhan va giu 151 ms, nha cung luc ban (+0.57 ms) | nha ngay sau moc -> tool van giu 35.2 ms | chi click -> click 20.8 ms  -> DUNG
+ [11] delay_first_ms = 640, delay_ms = 600: click roi click them 1 lan
+     nhat ban click: V +640.00 | nhat tool click: V +600.00  -> DUNG
 ```
 
 Sai số của tool dưới 1 ms. Sai số còn lại (±1 frame) nằm ở game, xem mục 2.
@@ -310,6 +320,7 @@ Hai tool không giẫm chân nhau:
 | `trigger_key` | Nút bắt đầu đếm giờ. `MOUSE2` = chuột phải. Nhận `MOUSE1..5` hoặc phím. |
 | `start_from` | `down` = từ lúc nhấn, `up` = từ lúc nhả. Mục 5. |
 | `delay_ms` | **Thông số chính.** Chờ bao lâu rồi mới bấm V. = thời gian chém + ~1 frame. |
+| `delay_first_ms` | `chain` bật: chờ bao lâu rồi bấm V cho nhát **bạn** click (mở đầu). `0` = dùng `delay_ms`. `NUM9` / `NUM6`. Mục 5. |
 | `reclick` | `restart` / `ignore`. Chỉ khi `chain = off`. Mục 5. |
 | `chain` | `off` / `buffer` / `hold`: ai lo cú click chém tiếp. Mục 5. |
 | `next_ms` | Từ lúc bấm V tới lúc tool click chém tiếp. = khoá của V + ~1 frame. |
@@ -340,6 +351,7 @@ Hai tool không giẫm chân nhau:
 | In `V +700.0 ms` đều đặn, V **thỉnh thoảng** không ăn | `delay_ms` sát quá, rơi vào frame cuối nhát chém | `NUMPLUS` 2 nấc (+1 frame) |
 | In `V +700.0 ms` đều đặn, V **không bao giờ** ăn | `delay_ms` ngắn hơn nhát chém, hoặc game cần giữ V lâu hơn | Tăng `delay_ms` mạnh tay (1000) cho chắc ăn rồi hạ dần; thử `hold_ms = 80` |
 | Vẫn không | Game đọc scancode hay virtual-key? | `send_mode = scancode` → `vk` → `both` |
+| Click 2 lần: **nhát đầu mất dame**, nhát sau (tool click) thì ăn | Nhát mở đầu cần lâu hơn nhát nối; một `delay_ms` chung quá ngắn cho nhát đầu | Đặt `delay_first_ms` (vd 650) rồi `NUM6` hạ dần, giữ `delay_ms` cho nhát nối |
 | V vẫn ra đều, nhưng **nhát chém lúc chết lúc không** (click đơn) | V cắt ngang nhát chém trước khi lưỡi dao trúng: `delay_ms` quá ngắn | `F8` tắt tool so sánh. Tắt mà chết đều thì `NUMPLUS` tăng tới khi 10/10 lần chết, cộng thêm 1–2 nấc |
 | `chain` bật, in `chem tiep: tool click` nhưng **thỉnh thoảng** không chém tiếp, V đến lẻ | Click của tool rơi vào lúc V còn chạy, game bỏ qua | `NUMSTAR` tăng `next_ms` 2 nấc |
 | `chain` bật, **không bao giờ** chém tiếp dù `next_ms` đã rất dài | Game bỏ qua click chuột do phần mềm sinh ra | Tool ngoài không qua được → `chain = off` |

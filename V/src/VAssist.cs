@@ -398,7 +398,10 @@ namespace VAssist
 
         public Bind TriggerKey;        // MOUSE2 = chuot phai
         public StartFrom From;         // dem gio tu luc nhan xuong hay luc nha ra
-        public int DelayMs;            // cho dao chem xong
+        public int DelayMs;            // cho dao chem xong (chain bat: nhat do TOOL click)
+        public int DelayFirstMs;       // chain bat: nhat do BAN click (mo dau). 0 = dung DelayMs
+        public Bind FirstUpKey;
+        public Bind FirstDownKey;
         public ReclickMode Reclick;    // click lai trong luc V dang cho (chain = off)
 
         public ChainMode Chain;        // ai lo cu click KE TIEP: ban (off) hay tool (buffer / hold)
@@ -448,6 +451,9 @@ namespace VAssist
                 throw new FormatException("start_from chi nhan down | up (dang la '" + sf + "').");
             c.From = sf == "up" ? StartFrom.Up : StartFrom.Down;
             c.DelayMs = (int)Math.Round(Clamp(Num(raw, "delay_ms", 700), 0, DELAY_MAX));
+            c.DelayFirstMs = (int)Math.Round(Clamp(Num(raw, "delay_first_ms", 0), 0, DELAY_MAX));
+            c.FirstUpKey = Keys.Parse(Str(raw, "first_up_key", "NUM9"));
+            c.FirstDownKey = Keys.Parse(Str(raw, "first_down_key", "NUM6"));
             string rc = Str(raw, "reclick", "restart").ToLowerInvariant();
             if (rc != "restart" && rc != "ignore")
                 throw new FormatException("reclick chi nhan restart | ignore (dang la '" + rc + "').");
@@ -813,6 +819,7 @@ namespace VAssist
         private static long _vbDownTs;
         private static readonly Timer _vbTimer = new Timer(VButtonRelease, null, Timeout.Infinite, Timeout.Infinite);
         private static int _delayMs;          // doc bang Thread.VolatileRead, ghi bang Interlocked
+        private static int _delayFirstMs;     // nhu tren. 0 = nhat mo dau dung chung _delayMs
         private static int _nextMs;           // nhu tren
 
         // --- Chain: tool tu bam trigger_key (chuot phai) de chem tiep.
@@ -838,6 +845,7 @@ namespace VAssist
         private static bool _pending;
         private static long _pendingTs;
         private static int _pendingClicks;
+        private static bool _pendingFirst;    // V dang cho la cua nhat do BAN click (chain: dung delay_first_ms)
         private static volatile int _seq;
         private static readonly AutoResetEvent _wake = new AutoResetEvent(false);
 
@@ -918,6 +926,7 @@ namespace VAssist
             catch (Exception ex) { Console.Error.WriteLine("Config loi: " + ex.Message); return 2; }
 
             _delayMs = _cfg.DelayMs;
+            _delayFirstMs = _cfg.DelayFirstMs;
             _nextMs = _cfg.NextMs;
             _armed = _cfg.StartArmed;
 
@@ -1053,6 +1062,10 @@ namespace VAssist
             if (d != _cfg.DelayMs)
                 Log.Say("delay_ms: " + _cfg.DelayMs + " -> " + d +
                         (_cfg.SaveTuning ? "   (da luu vao config)" : "   (CHUA luu: save_tuning = false)"));
+            int fd = Thread.VolatileRead(ref _delayFirstMs);
+            if (fd != _cfg.DelayFirstMs)
+                Log.Say("delay_first_ms: " + _cfg.DelayFirstMs + " -> " + fd +
+                        (_cfg.SaveTuning ? "   (da luu vao config)" : "   (CHUA luu: save_tuning = false)"));
             int n = Thread.VolatileRead(ref _nextMs);
             if (n != _cfg.NextMs)
                 Log.Say("next_ms: " + _cfg.NextMs + " -> " + n +
@@ -1128,6 +1141,8 @@ namespace VAssist
             yield return _cfg.PanicKey;
             yield return _cfg.DelayUpKey;
             yield return _cfg.DelayDownKey;
+            yield return _cfg.FirstUpKey;
+            yield return _cfg.FirstDownKey;
             yield return _cfg.NextUpKey;
             yield return _cfg.NextDownKey;
             yield return _cfg.VButton;
@@ -1330,6 +1345,8 @@ namespace VAssist
         {
             if (_cfg.DelayUpKey.Is(vk)) AdjustDelay(+_cfg.DelayStepMs);
             else if (_cfg.DelayDownKey.Is(vk)) AdjustDelay(-_cfg.DelayStepMs);
+            else if (_cfg.FirstUpKey.Is(vk)) AdjustFirst(+_cfg.DelayStepMs);
+            else if (_cfg.FirstDownKey.Is(vk)) AdjustFirst(-_cfg.DelayStepMs);
             else if (_cfg.NextUpKey.Is(vk)) AdjustNext(+_cfg.DelayStepMs);
             else if (_cfg.NextDownKey.Is(vk)) AdjustNext(-_cfg.DelayStepMs);
         }
@@ -1568,6 +1585,7 @@ namespace VAssist
                     else _pendingClicks = 1;
                     _pending = true;
                     _pendingTs = ts;
+                    _pendingFirst = true;            // nhat do ban click
                     _seq++;
                     if (_cfg.Chain != ChainMode.Off)
                     {
@@ -1632,6 +1650,23 @@ namespace VAssist
             SaveTuned("delay_ms", v);
         }
 
+        // delay_first_ms chua dat (0) thi bat dau tu delay_ms hien tai.
+        private static void AdjustFirst(int delta)
+        {
+            int old = Thread.VolatileRead(ref _delayFirstMs);
+            if (old <= 0) old = Thread.VolatileRead(ref _delayMs);
+            int v = old + delta;
+            if (v < 1) v = 1;
+            if (v > Config.DELAY_MAX) v = Config.DELAY_MAX;
+            Interlocked.Exchange(ref _delayFirstMs, v);
+            _wake.Set();                    // V dang cho -> tinh lai moc theo so moi
+            UpdateTitle();
+            Log.Say(F("   delay_first_ms = {0}   (nhat ban click; nhat tool click van {1}){2}", v,
+                Thread.VolatileRead(ref _delayMs),
+                _cfg.Chain == ChainMode.Off ? "   (chain = off: chua dung toi so nay)" : ""));
+            SaveTuned("delay_first_ms", v);
+        }
+
         private static void AdjustNext(int delta)
         {
             int old = Thread.VolatileRead(ref _nextMs);
@@ -1671,10 +1706,10 @@ namespace VAssist
                 int validated = int.MinValue;
                 while (_running)
                 {
-                    bool has, next, nextNow; long ts, vts; int seq, clicks;
+                    bool has, next, nextNow, first; long ts, vts; int seq, clicks;
                     lock (_gate)
                     {
-                        has = _pending; ts = _pendingTs; seq = _seq; clicks = _pendingClicks;
+                        has = _pending; ts = _pendingTs; seq = _seq; clicks = _pendingClicks; first = _pendingFirst;
                         next = _nextPending; vts = _nextVTs; nextNow = _nextNow;
                         // Luoi an toan: thread nay dang ranh ma vong van MO, khong cho V cung
                         // khong cho chem tiep = ket. Dong lai, khong thi click cua ban bi nuot mai.
@@ -1691,7 +1726,7 @@ namespace VAssist
                     if (!has)
                     {
                         // Chain: V da bam xong. Cho toi V + next_ms roi moi quyet dinh chem tiep.
-                        if (!nextNow && !WaitUntil(vts, seq, true)) continue;
+                        if (!nextNow && !WaitUntil(vts, seq, WAIT_NEXT)) continue;
                         ChainStep(seq, nextNow ? double.NaN : Ms(vts));
                         continue;
                     }
@@ -1714,7 +1749,7 @@ namespace VAssist
                         }
                     }
 
-                    if (!WaitUntil(ts, seq, false)) continue;   // co click moi / bi huy -> tinh lai tu dau
+                    if (!WaitUntil(ts, seq, first ? WAIT_FIRST : WAIT_V)) continue;   // co click moi / bi huy -> tinh lai
                     if (!Claim(seq)) continue;                  // click moi chen vao dung luc nay
 
                     // Ngay truoc khi bam: van phai dung cua so game. Alt-tab giua chung = huy.
@@ -1725,7 +1760,7 @@ namespace VAssist
                         Log.Say("   huy " + _cfg.EmitKey + ": da roi khoi game (dang focus '" + _fgProc + "')");
                         continue;
                     }
-                    long vTs = Fire(ts, clicks);
+                    long vTs = Fire(ts, clicks, first);
                     if (_cfg.Chain != ChainMode.Off) OpenNext(seq, vTs);
                 }
             }
@@ -1733,14 +1768,16 @@ namespace VAssist
         }
 
         // Ngu toi moc. Tra ve false neu giua chung co click moi hoac bi huy.
-        // Moc tinh lai moi vong vi delay_ms / next_ms co the vua bi tune nong. Ngu
-        // dai bang WaitOne (click moi danh thuc ngay), 2 ms cuoi thi spin cho chinh xac.
-        private static bool WaitUntil(long baseTs, int seq, bool next)
+        // Moc tinh lai moi vong vi delay_ms / delay_first_ms / next_ms co the vua bi tune
+        // nong. Ngu dai bang WaitOne (click moi danh thuc ngay), 2 ms cuoi spin cho chinh xac.
+        private const int WAIT_V = 0, WAIT_FIRST = 1, WAIT_NEXT = 2;
+
+        private static bool WaitUntil(long baseTs, int seq, int kind)
         {
             while (_running)
             {
                 if (_seq != seq) return false;
-                int add = next ? Thread.VolatileRead(ref _nextMs) : Thread.VolatileRead(ref _delayMs);
+                int add = kind == WAIT_NEXT ? Thread.VolatileRead(ref _nextMs) : DelayFor(kind == WAIT_FIRST);
                 double rem = Ms(baseTs) + add - NowMs();
                 if (rem <= 0) return true;
                 if (rem > 4.0) _wake.WaitOne((int)(rem - 3.0));
@@ -1825,7 +1862,8 @@ namespace VAssist
             TrigDown();
             // start_from = down: nhat moi tinh tu ngay luc nay. Hen V NGAY, khong doi
             // nha nut 50 ms - ban bam V trong 50 ms do thi V cua ban van thay duoc V tool.
-            bool ok = _cfg.From == StartFrom.Down && StartInjected(seq, tsDown);
+            bool firstSlash = double.IsNaN(vMs);    // hold: ban vua nhan luc ranh -> day la nhat mo dau
+            bool ok = _cfg.From == StartFrom.Down && StartInjected(seq, tsDown, firstSlash);
             if (mirror)
             {
                 bool releaseNow;
@@ -1842,7 +1880,7 @@ namespace VAssist
                 SleepUntil(Ms(tsDown) + _cfg.HoldMs);   // khong kiem tra huy: da xuong thi phai nha
                 long tsUp = Stopwatch.GetTimestamp();
                 TrigUp();
-                if (_cfg.From == StartFrom.Up) ok = StartInjected(seq, tsUp);
+                if (_cfg.From == StartFrom.Up) ok = StartInjected(seq, tsUp, firstSlash);
             }
             Interlocked.Increment(ref _nChained);
             if (_record) lock (_chains) _chains.Add(Ms(tsDown));
@@ -1897,7 +1935,8 @@ namespace VAssist
         }
 
         // Nhat chem do tool click: hen V cua no, tinh tu ts. Thua neu vong vua bi huy.
-        private static bool StartInjected(int seq, long ts)
+        // first = nhat mo dau (hold: ban vua nhan luc ranh, tool click thay ngay).
+        private static bool StartInjected(int seq, long ts, bool first)
         {
             lock (_gate)
             {
@@ -1905,9 +1944,19 @@ namespace VAssist
                 _pending = true;
                 _pendingTs = ts;
                 _pendingClicks = 1;
+                _pendingFirst = first;
                 _seq++;
                 return true;
             }
+        }
+
+        // Cho bao lau roi bam V cho nhat nay. chain bat: nhat do BAN click (mo dau) dung
+        // delay_first_ms neu co dat; nhat do TOOL click chem tiep dung delay_ms.
+        private static int DelayFor(bool first)
+        {
+            int f = Thread.VolatileRead(ref _delayFirstMs);
+            if (first && f > 0 && _cfg.Chain != ChainMode.Off) return f;
+            return Thread.VolatileRead(ref _delayMs);
         }
 
         private static bool CursorOverGame()
@@ -1934,7 +1983,7 @@ namespace VAssist
         }
 
         // Tra ve luc V (lan dau) xuong - chain tinh next_ms tu day.
-        private static long Fire(long clickTs, int clicks)
+        private static long Fire(long clickTs, int clicks, bool first)
         {
             double click = Ms(clickTs);
             double firstDown = 0, firstUp = 0, lastUp = 0;
@@ -1969,10 +2018,13 @@ namespace VAssist
             {
                 string from = clicks <= 1 ? "click"
                             : (_cfg.Reclick == ReclickMode.Restart ? "click cuoi" : "click dau");
-                Log.Say(F("   {0}  +{1:0.0} ms sau {2}   giu {3:0.0} ms{4}{5}",
+                // chain: ghi ro nhat mo dau (delay_first_ms) hay nhat noi (delay_ms) de biet dang tune cai nao
+                string kind = _cfg.Chain == ChainMode.Off ? ""
+                            : (first ? "   [nhat dau: delay_first_ms]" : "   [nhat noi: delay_ms]");
+                Log.Say(F("   {0}  +{1:0.0} ms sau {2}   giu {3:0.0} ms{4}{5}{6}",
                     _cfg.EmitKey, firstDown - click, from, firstUp - firstDown,
                     n > 1 ? "   x" + n : "",
-                    clicks > 1 ? "   (" + clicks + " click -> 1 lan)" : ""));
+                    clicks > 1 ? "   (" + clicks + " click -> 1 lan)" : "", kind));
             }
             return firstTs;
         }
@@ -2055,8 +2107,11 @@ namespace VAssist
         {
             string chain = _cfg.Chain == ChainMode.Off ? ""
                 : " -> " + Thread.VolatileRead(ref _nextMs) + " ms -> " + _cfg.TriggerKey + " [" + ChainName() + "]";
+            // chain + delay_first_ms: "dau/noi" ms
+            string delay = DelayFor(true) != DelayFor(false)
+                ? DelayFor(true) + "/" + DelayFor(false) : DelayFor(false).ToString(CultureInfo.InvariantCulture);
             Log.Title((_armed ? "[BAT] " : "[tat] ") + "VAssist   " + _cfg.TriggerKey + " -> " +
-                      Thread.VolatileRead(ref _delayMs) + " ms -> " + _cfg.EmitKey + chain +
+                      delay + " ms -> " + _cfg.EmitKey + chain +
                       (_cfg.ToggleKey.IsNone ? "" : "     (" + _cfg.ToggleKey + " = bat/tat)"));
         }
 
@@ -2114,6 +2169,11 @@ namespace VAssist
                     : "hold   - giu " + _cfg.TriggerKey + " = chem lien tuc, buong tay = dung"));
                 Console.WriteLine(F("            {0} xuong --( {1} ms )--> tool click {2}     mot vong = {3} ms",
                     _cfg.EmitKey, nx, _cfg.TriggerKey, d + nx));
+                int fd = DelayFor(true);
+                Console.WriteLine(fd != d
+                    ? F(" nhat dau : nhat do BAN click cho {0} ms roi moi {1} (delay_first_ms); nhat tool click {2} ms",
+                        fd, _cfg.EmitKey, d)
+                    : " nhat dau : nhu nhat noi (" + d + " ms). Nhat dau hay mat dame thi dat delay_first_ms");
             }
             if (!_cfg.VButton.IsNone)
                 Console.WriteLine(" " + _cfg.VButton.Name.PadRight(9) + ": = phim " + _cfg.EmitKey + " khi tool BAT (game nhan " +
@@ -2128,6 +2188,9 @@ namespace VAssist
             if (!_cfg.DelayUpKey.IsNone || !_cfg.DelayDownKey.IsNone)
                 Console.WriteLine(F(" tune nong: {0} / {1} = delay_ms +/- {2} ms{3}", _cfg.DelayUpKey, _cfg.DelayDownKey,
                     _cfg.DelayStepMs, _cfg.SaveTuning ? "   (tu luu vao config)" : ""));
+            if (_cfg.Chain != ChainMode.Off && (!_cfg.FirstUpKey.IsNone || !_cfg.FirstDownKey.IsNone))
+                Console.WriteLine(F("            {0} / {1} = delay_first_ms +/- {2} ms (nhat dau)", _cfg.FirstUpKey,
+                    _cfg.FirstDownKey, _cfg.DelayStepMs));
             if (_cfg.Chain != ChainMode.Off && (!_cfg.NextUpKey.IsNone || !_cfg.NextDownKey.IsNone))
                 Console.WriteLine(F("            {0} / {1} = next_ms +/- {2} ms", _cfg.NextUpKey, _cfg.NextDownKey,
                     _cfg.DelayStepMs));
@@ -2208,6 +2271,8 @@ namespace VAssist
             named.Add(new KeyValuePair<string, Bind>("panic_key", _cfg.PanicKey));
             named.Add(new KeyValuePair<string, Bind>("delay_up_key", _cfg.DelayUpKey));
             named.Add(new KeyValuePair<string, Bind>("delay_down_key", _cfg.DelayDownKey));
+            named.Add(new KeyValuePair<string, Bind>("first_up_key", _cfg.FirstUpKey));
+            named.Add(new KeyValuePair<string, Bind>("first_down_key", _cfg.FirstDownKey));
             named.Add(new KeyValuePair<string, Bind>("next_up_key", _cfg.NextUpKey));
             named.Add(new KeyValuePair<string, Bind>("next_down_key", _cfg.NextDownKey));
             named.Add(new KeyValuePair<string, Bind>("v_button", _cfg.VButton));
@@ -2601,8 +2666,13 @@ namespace VAssist
                         : F("     ban {0} lan{1}  -> SAI", f.Count, f.Count == 1 ? F(" o +{0:0.00} ms", at) : ""));
                 }
 
+                // [5]..[10] thu voi nhat dau = nhat noi; [11] thu rieng delay_first_ms.
+                int keepFirst = Thread.VolatileRead(ref _delayFirstMs);
+                Interlocked.Exchange(ref _delayFirstMs, 0);
                 if (!ChainTests(D, tail)) ok = false;
                 if (!MirrorTests(D, tail)) ok = false;
+                Interlocked.Exchange(ref _delayFirstMs, keepFirst);
+                if (!FirstTests(D, tail)) ok = false;
             }
             _cfg.Chain = keepChain;
             _cfg.From = keepFrom;
@@ -2954,6 +3024,41 @@ namespace VAssist
                     " nha tre {4:0.00} ms (phai co/co/co/>=140/<=2)   nha ngay: giu {5:0.0} (phai ~{6:0})" +
                     "   click: {7:0.0} (phai {6:0})  -> SAI",
                     eat2 ? "co" : "KHONG", heldA ? "co" : "KHONG", eatUp ? "co" : "KHONG", holdA, lagA, holdB, H, holdC));
+            return good;
+        }
+
+        // [11] delay_first_ms: nhat do BAN click cho delay_first_ms, nhat do TOOL click chem
+        //      tiep cho delay_ms -> nhat mo dau chac an dame, nhat noi van nhanh.
+        private static bool FirstTests(int D, int tail)
+        {
+            int keep = Thread.VolatileRead(ref _delayFirstMs);
+            int DF = keep > 0 ? keep : D + 40;              // config chua dat thi thu voi D + 40
+            Interlocked.Exchange(ref _delayFirstMs, DF);
+            int N = Thread.VolatileRead(ref _nextMs);
+            double gap = Math.Max(N, _cfg.BurstMs);
+            _cfg.Chain = ChainMode.Buffer;
+            _cfg.From = StartFrom.Down;
+
+            ClearFires(); ClearChains();
+            long t0 = Stopwatch.GetTimestamp();
+            OnTrigger(true, t0);
+            OnTrigger(false, t0);
+            Thread.Sleep(D / 2);
+            OnTrigger(true, Stopwatch.GetTimestamp());                     // nho chem tiep
+            OnTrigger(false, Stopwatch.GetTimestamp());
+            Thread.Sleep((int)(DF + D + 2 * gap) + tail);
+            List<FireRec> f = TakeFires();
+            List<double> c = TakeChains();
+            double v1 = f.Count >= 1 ? f[0].DownMs - Ms(t0) : -1;
+            double v2 = f.Count == 2 && c.Count == 1 ? f[1].DownMs - c[0] : -1;
+            bool good = f.Count == 2 && c.Count == 1 && Near(v1, DF) && Near(v2, D);
+            Interlocked.Exchange(ref _delayFirstMs, keep);
+
+            Console.WriteLine(F(" [11] delay_first_ms = {0}, delay_ms = {1}: click roi click them 1 lan", DF, D));
+            Console.WriteLine(good
+                ? F("     nhat ban click: {0} +{1:0.00} | nhat tool click: {0} +{2:0.00}  -> DUNG", _cfg.EmitKey, v1, v2)
+                : F("     {0} {1} lan, tool click {2} lan (phai 2/1)   nhat dau +{3:0.00} (phai {4})   nhat noi +{5:0.00}" +
+                    " (phai {6})  -> SAI", _cfg.EmitKey, f.Count, c.Count, v1, DF, v2, D));
             return good;
         }
 
