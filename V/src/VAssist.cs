@@ -387,6 +387,7 @@ namespace VAssist
     internal enum StartFrom { Down, Up }
     internal enum ReclickMode { Restart, Ignore }
     internal enum ChainMode { Off, Buffer, Hold }
+    internal enum AutoMode { Toggle, Hold }
 
     internal sealed class Config
     {
@@ -394,6 +395,9 @@ namespace VAssist
         public const int NEXT_MAX = 3000;
 
         public Bind TriggerKey;        // MOUSE2 = chuot phai
+        public Bind TriggerButton;     // phim nay = trigger_key (vd F = chuot phai) khi tool BAT. NONE = khong
+        public Bind AutoKey;           // phim AUTO: tool tu chem -> V -> chem... khong can bam tay. NONE = khong
+        public AutoMode Auto;          // toggle: an bat / an tat | hold: giu thi chay, buong thi dung
         public StartFrom From;         // dem gio tu luc nhan xuong hay luc nha ra
         public int DelayMs;            // cho dao chem xong (chain bat: nhat do TOOL click)
         public int DelayFirstMs;       // chain bat: nhat do BAN click (mo dau). 0 = dung DelayMs
@@ -445,6 +449,12 @@ namespace VAssist
 
             c.TriggerKey = Keys.Parse(Str(raw, "trigger_key", "MOUSE2"));
             if (c.TriggerKey.IsNone) throw new FormatException("trigger_key khong duoc de NONE.");
+            c.TriggerButton = Keys.Parse(Str(raw, "trigger_button", "NONE"));
+            c.AutoKey = Keys.Parse(Str(raw, "auto_key", "NONE"));
+            string am = Str(raw, "auto_mode", "toggle").ToLowerInvariant();
+            if (am != "toggle" && am != "hold")
+                throw new FormatException("auto_mode chi nhan toggle | hold (dang la '" + am + "').");
+            c.Auto = am == "hold" ? AutoMode.Hold : AutoMode.Toggle;
             string sf = Str(raw, "start_from", "down").ToLowerInvariant();
             if (sf != "down" && sf != "up")
                 throw new FormatException("start_from chi nhan down | up (dang la '" + sf + "').");
@@ -815,6 +825,11 @@ namespace VAssist
         private static readonly object _vLock = new object();
         private static int _vHolders;         // chi doc/ghi trong _vLock
         private static bool _vbHeld;          // lan nhan v_button nay da doi thanh V (chi thread hook dung)
+        private static bool _tbHeld;          // lan nhan trigger_button (F) nay dang dong vai chuot phai (chi hook)
+        private static bool _akHeld;          // lan nhan auto_key nay bi nuot (chi hook)
+        private static bool _autoOn;          // AUTO dang chay: tool tu chem tiep moi vong (trong _gate)
+        private static bool _selfTesting;     // --selftest: khong in dong AUTO BAT/TAT vao giua bao cao
+        private static volatile bool _tbInjected;   // tool da bam chuot phai xuong thay cho F -> phai nha
         // Moi lan nhan v_button = MOT cu cham V: V xuong ngay, tu nha sau v_button_ms, bat ke
         // ban giu nut bao lau. Thread "vbutton" nha V dung toi ms (hen gio cua Windows tre toi
         // ~18 ms -> click nhanh lien tiep thi V cu chua nha, V moi bi gop mat).
@@ -869,7 +884,8 @@ namespace VAssist
 
         // --- So lieu
         private static long _nClicks, _nFired, _nRestart, _nIgnored, _nOffFocus, _nCanceled;
-        private static long _nChained, _nSwallowed, _nUserV;
+        private static long _nChained, _nSwallowed, _nUserV, _nTriggerButton;
+        private static int _tbDowns, _tbUps;  // self-test: so lan tool bam / nha chuot phai thay cho F
 
         // --- Self-test ghi lai tung lan ban
         private static volatile bool _record;
@@ -991,7 +1007,18 @@ namespace VAssist
                          _cfg.TriggerKey + " dang doc bang polling -> tat chain, chay nhu chain = off.");
                 _cfg.Chain = ChainMode.Off;
             }
-            // v_button cung vay: polling khong nuot duoc nut do, game se thay ca hai.
+            // trigger_button / v_button / auto_key cung vay: polling khong nuot duoc nut do.
+            if (!_cfg.AutoKey.IsNone && (_cfg.AutoKey.IsMouse ? _pollMouse : _pollKeys))
+            {
+                Log.Warn("auto_key = " + _cfg.AutoKey + " can hook, nhung dang doc bang polling -> tat auto_key.");
+                _cfg.AutoKey = new Bind();
+            }
+            if (!_cfg.TriggerButton.IsNone && (_cfg.TriggerButton.IsMouse ? _pollMouse : _pollKeys))
+            {
+                Log.Warn("trigger_button = " + _cfg.TriggerButton + " can hook de doi thanh " + _cfg.TriggerKey +
+                         ", nhung dang doc bang polling (khong nuot duoc) -> tat trigger_button.");
+                _cfg.TriggerButton = new Bind();
+            }
             if (!_cfg.VButton.IsNone && (_cfg.VButton.IsMouse ? _pollMouse : _pollKeys))
             {
                 Log.Warn("v_button = " + _cfg.VButton + " can hook de doi thanh " + _cfg.EmitKey +
@@ -1062,6 +1089,9 @@ namespace VAssist
                     Interlocked.Read(ref _nChained), Interlocked.Read(ref _nSwallowed)));
             if (!_cfg.VButton.IsNone)
                 Log.Say(F("          {0} -> {1}: {2} lan", _cfg.VButton, _cfg.EmitKey, Interlocked.Read(ref _nUserV)));
+            if (!_cfg.TriggerButton.IsNone)
+                Log.Say(F("          {0} -> {1}: {2} lan", _cfg.TriggerButton, _cfg.TriggerKey,
+                    Interlocked.Read(ref _nTriggerButton)));
             int d = Thread.VolatileRead(ref _delayMs);
             if (d != _cfg.DelayMs)
                 Log.Say("delay_ms: " + _cfg.DelayMs + " -> " + d +
@@ -1142,6 +1172,8 @@ namespace VAssist
         private static IEnumerable<Bind> AllBinds()
         {
             yield return _cfg.TriggerKey;
+            yield return _cfg.TriggerButton;
+            yield return _cfg.AutoKey;
             yield return _cfg.ToggleKey;
             yield return _cfg.PanicKey;
             yield return _cfg.DelayUpKey;
@@ -1316,6 +1348,8 @@ namespace VAssist
             {
                 // Giu phim ma lan nhan da bi nuot -> nuot luon auto-repeat.
                 if (_cfg.TriggerKey.Is(vk)) return _physSwallowed;
+                if (_cfg.TriggerButton.Is(vk)) return _tbHeld;   // giu F: nuot auto-repeat, khong bam lai
+                if (_cfg.AutoKey.Is(vk)) return _akHeld;         // giu phim auto: khong bat/tat lien tuc
                 if (_cfg.VButton.Is(vk)) return _vbHeld;
                 // Auto-repeat chi co nghia voi phim tune: giu NUMMINUS cho no chay.
                 Tune(vk);
@@ -1326,6 +1360,8 @@ namespace VAssist
 
             bool eat = false;
             if (_cfg.TriggerKey.Is(vk)) eat = OnTrigger(down, ts);
+            else if (_cfg.TriggerButton.Is(vk)) eat = OnTriggerButton(down, ts);
+            else if (_cfg.AutoKey.Is(vk)) eat = OnAutoKey(down);
             else if (_cfg.VButton.Is(vk)) eat = OnVButton(down, ts);
             if (!down) return eat;
 
@@ -1478,6 +1514,105 @@ namespace VAssist
             return true;
         }
 
+        // ---------------------------------------------------------------------
+        //  trigger_button (vd F) = trigger_key (chuot phai) khi tool BAT va dang o trong
+        //  game: nhan F nhu nhan chuot phai, giu F nhu giu chuot phai, nha F nhu nha.
+        //  F bi NUOT (game khong thay F). Moi viec con lai chay DUNG logic cua chuot phai
+        //  that (V tu dong, nho chem tiep, click_through, hold...): F chi la "ngon tay"
+        //  khac bam vao chuot phai. Chuot phai that van dung song song duoc.
+        //  Tool TAT / ngoai game / con tro ngoai cua so game -> F lam viec cua no.
+        // ---------------------------------------------------------------------
+        private static bool OnTriggerButton(bool down, long ts)
+        {
+            if (!down)
+            {
+                if (!_tbHeld) return false;
+                _tbHeld = false;
+                bool eatUp = OnTrigger(false, ts);       // nhu nha chuot phai that
+                if (_tbInjected && !eatUp) TrigButtonUp();
+                return true;
+            }
+            if (!_armed || !GameFocusedFast()) return false;
+            if (_cfg.RequireFocus && !CursorOverGame()) return false;   // click se roi ra ngoai game
+            _tbHeld = true;
+            bool eat = OnTrigger(true, ts);              // nhu nhan chuot phai that
+            if (!eat)
+            {
+                // Chuot phai that luc nay se vao game -> tool bam chuot phai cho game thay F.
+                _tbInjected = true;
+                _trig.Down();
+                if (_record) Interlocked.Increment(ref _tbDowns);
+            }
+            Interlocked.Increment(ref _nTriggerButton);
+            return true;
+        }
+
+        // ---------------------------------------------------------------------
+        //  auto_key (vd F): AUTO - tool tu click chuot phai -> V -> click chuot phai -> V...
+        //  khong can bam tay. toggle: an bat, an lai tat. hold: giu thi chay, buong thi xong
+        //  vong dang chay roi dung. Phim bi NUOT khi tool BAT va dang o trong game.
+        //  Tu tat khi: tat tool (F8), roi khoi game, con tro ra ngoai cua so game.
+        // ---------------------------------------------------------------------
+        private static bool OnAutoKey(bool down)
+        {
+            if (!down)
+            {
+                if (!_akHeld) return false;
+                _akHeld = false;
+                if (_cfg.Auto == AutoMode.Hold) SetAuto(false, "buong " + _cfg.AutoKey);
+                return true;
+            }
+            if (!_armed || !GameFocusedFast() || _cfg.Chain == ChainMode.Off) return false;   // phim lam viec cua no
+            _akHeld = true;
+            bool on;
+            lock (_gate) on = _autoOn;
+            if (_cfg.Auto == AutoMode.Hold) SetAuto(true, "giu " + _cfg.AutoKey);
+            else SetAuto(!on, _cfg.AutoKey.Name);
+            return true;
+        }
+
+        // Bat / tat AUTO. Bat luc ranh thi tool click ngay (nhat mo dau, delay_first_ms);
+        // bat giua vong thi het vong do tool chem tiep. Tat thi xong vong dang chay la dung.
+        private static void SetAuto(bool on, string why)
+        {
+            bool start = false;
+            lock (_gate)
+            {
+                if (_autoOn == on) return;
+                _autoOn = on;
+                if (on && !_cycleOpen)
+                {
+                    _cycleOpen = true;
+                    _queued = true;
+                    _nextPending = true;
+                    _nextNow = true;
+                    _nextVTs = Stopwatch.GetTimestamp();
+                    _seq++;
+                    start = true;
+                }
+            }
+            if (start) _wake.Set();
+            UpdateTitle();
+            AutoSay(on ? ">> AUTO BAT (" + why + "): tool tu " + _cfg.TriggerKey + " -> " + _cfg.EmitKey + " -> " +
+                         _cfg.TriggerKey + "..."
+                       : "<< AUTO TAT (" + why + ")");
+        }
+
+        // Dong bao AUTO BAT/TAT: luon in khi choi that (ke ca verbose = false, giong >> BAT),
+        // chi im trong --selftest.
+        private static void AutoSay(string s)
+        {
+            if (!_selfTesting) Log.Say(s);
+        }
+
+        private static void TrigButtonUp()
+        {
+            if (!_tbInjected) return;
+            _tbInjected = false;
+            _trig.Up();
+            if (_record) Interlocked.Increment(ref _tbUps);
+        }
+
         private static void VPress(int who) { lock (_vLock) VPressLocked(who); }
         private static void VRelease(int who) { lock (_vLock) VReleaseLocked(who); }
 
@@ -1622,11 +1757,13 @@ namespace VAssist
         // Huy V dang cho VA chem tiep dang cho (click dang nho cung bo).
         private static void CancelPending(string why)
         {
-            bool had, hadV;
+            bool had, hadV, wasAuto;
             lock (_gate)
             {
                 hadV = _pending;
                 had = _pending || _cycleOpen;
+                wasAuto = _autoOn;
+                _autoOn = false;                     // tat tool / thoat -> AUTO cung dung
                 if (had)
                 {
                     _pending = false;
@@ -1638,6 +1775,7 @@ namespace VAssist
                     _nCanceled++;
                 }
             }
+            if (wasAuto) { UpdateTitle(); AutoSay("<< AUTO TAT (" + (why ?? "dung") + ")"); }
             if (!had) return;
             _wake.Set();
             if (why != null && _cfg.Verbose)
@@ -1810,8 +1948,10 @@ namespace VAssist
         }
 
         // Vong ket thuc som (sai cua so, alt-tab...): bo luon click dang nho.
+        // AUTO dang chay cung dung luon (roi game thi khong tu chem tiep khi quay lai).
         private static void CloseCycle(int seq)
         {
+            bool wasAuto;
             lock (_gate)
             {
                 if (_seq != seq) return;                  // da co vong moi -> khong dong nham
@@ -1819,7 +1959,10 @@ namespace VAssist
                 _queued = false;
                 _nextPending = false;
                 _nextNow = false;
+                wasAuto = _autoOn;
+                _autoOn = false;
             }
+            if (wasAuto) { UpdateTitle(); AutoSay("<< AUTO TAT (roi game / con tro ra ngoai)"); }
         }
 
         // Moc chem tiep. Co click dang nho (hoac dang giu chuot o che do hold) thi
@@ -1840,7 +1983,7 @@ namespace VAssist
                 // click_through: ban VAN DANG GIU cu nhan da nho -> no da vao game tu luc ban
                 // nhan, game dang co cu giu that. Tool khong chen click nao (giu la giu).
                 bool userHolding = _physHeld && _physQueued;
-                bool want = _armed && ((_queued && !userHolding) || held);
+                bool want = _armed && ((_queued && !userHolding) || held || _autoOn);   // AUTO: luon chem tiep
                 _queued = false;
                 if (!want) { _cycleOpen = false; return; }
             }
@@ -2105,6 +2248,7 @@ namespace VAssist
                 {
                     _trigTimer.Change(Timeout.Infinite, Timeout.Infinite);
                     TrigUp();
+                    TrigButtonUp();
                 }
             }
             catch { }
@@ -2119,7 +2263,7 @@ namespace VAssist
             // chain + delay_first_ms: "dau/noi" ms
             string delay = DelayFor(true) != DelayFor(false)
                 ? DelayFor(true) + "/" + DelayFor(false) : DelayFor(false).ToString(CultureInfo.InvariantCulture);
-            Log.Title((_armed ? "[BAT] " : "[tat] ") + "VAssist   " + _cfg.TriggerKey + " -> " +
+            Log.Title((_armed ? "[BAT] " : "[tat] ") + (_autoOn ? "[AUTO] " : "") + "VAssist   " + _cfg.TriggerKey + " -> " +
                       delay + " ms -> " + _cfg.EmitKey + chain +
                       (_cfg.ToggleKey.IsNone ? "" : "     (" + _cfg.ToggleKey + " = bat/tat)"));
         }
@@ -2184,6 +2328,14 @@ namespace VAssist
                         fd, _cfg.EmitKey, d)
                     : " nhat dau : nhu nhat noi (" + d + " ms). Nhat dau hay mat dame thi dat delay_first_ms");
             }
+            if (!_cfg.AutoKey.IsNone)
+                Console.WriteLine(" " + _cfg.AutoKey.Name.PadRight(9) + ": AUTO - " + (_cfg.Auto == AutoMode.Toggle
+                    ? "an de BAT, an lai de TAT"
+                    : "giu de chay, buong de dung") + ": tool tu " + _cfg.TriggerKey + " -> " + _cfg.EmitKey + " -> " +
+                    _cfg.TriggerKey + "...");
+            if (!_cfg.TriggerButton.IsNone)
+                Console.WriteLine(" " + _cfg.TriggerButton.Name.PadRight(9) + ": = " + _cfg.TriggerKey + " khi tool BAT (nhan = click, giu" +
+                                  " = giu, moi thu nhu " + _cfg.TriggerKey + " that). " + _cfg.TriggerKey + " that van dung duoc");
             if (!_cfg.VButton.IsNone)
                 Console.WriteLine(" " + _cfg.VButton.Name.PadRight(9) + ": = go phim " + _cfg.EmitKey + " khi tool BAT (game nhan " +
                                   _cfg.EmitKey + ", khong nhan " + _cfg.VButton + "). Tach biet voi " + _cfg.EmitKey +
@@ -2268,6 +2420,13 @@ namespace VAssist
                         nx, _cfg.EmitKey, _cfg.BurstMs));
             }
 
+            if (!_cfg.AutoKey.IsNone && _cfg.Chain == ChainMode.Off)
+                Warn("auto_key = " + _cfg.AutoKey + " can chain = buffer (hoac hold) moi tu chem tiep duoc -> dang chain = off," +
+                     " phim AUTO se khong lam gi.");
+            if (!_cfg.TriggerButton.IsNone)
+                Log.Say("   (trigger_button = " + _cfg.TriggerButton + ": khi tool BAT, " + _cfg.TriggerButton + " thanh " +
+                        _cfg.TriggerKey + " -> viec " + _cfg.TriggerButton + " van lam trong game (nhat do, tuong tac...) se" +
+                        " khong ra. Can thi TAT tool (" + _cfg.ToggleKey + ").)");
             if (!_cfg.VButton.IsNone)
                 Warn("v_button = " + _cfg.VButton + ": khi tool BAT, " + _cfg.VButton + " thanh " + _cfg.EmitKey +
                      (_cfg.VButton.Is(Keys.MouseVk(1)) ? " -> KHONG ban, KHONG chem nhe, KHONG click menu trong game duoc" : "") +
@@ -2278,6 +2437,8 @@ namespace VAssist
             // Trung phim: moi nut chi nen lam mot viec.
             var named = new List<KeyValuePair<string, Bind>>();
             named.Add(new KeyValuePair<string, Bind>("trigger_key", _cfg.TriggerKey));
+            named.Add(new KeyValuePair<string, Bind>("trigger_button", _cfg.TriggerButton));
+            named.Add(new KeyValuePair<string, Bind>("auto_key", _cfg.AutoKey));
             named.Add(new KeyValuePair<string, Bind>("toggle_key", _cfg.ToggleKey));
             named.Add(new KeyValuePair<string, Bind>("panic_key", _cfg.PanicKey));
             named.Add(new KeyValuePair<string, Bind>("delay_up_key", _cfg.DelayUpKey));
@@ -2537,6 +2698,7 @@ namespace VAssist
         {
             if (trials < 2) trials = 2;
             if (trials > 50) trials = 50;
+            _selfTesting = true;
             _cfg.RequireFocus = false;
             _cfg.Verbose = false;
             _cfg.SaveTuning = false;
@@ -2690,6 +2852,8 @@ namespace VAssist
                 if (!FirstTests(D, tail)) ok = false;
                 Interlocked.Exchange(ref _delayFirstMs, 0);
                 if (!ThroughTests(D, tail)) ok = false;
+                if (!TriggerButtonTests(D, tail)) ok = false;
+                if (!AutoTests(D, tail)) ok = false;
                 Interlocked.Exchange(ref _delayFirstMs, keepFirst);
                 _cfg.ClickThrough = keepThrough;
             }
@@ -3128,6 +3292,114 @@ namespace VAssist
                     "   click: nuot {5} (phai khong), tool click {6:0.0} ms (phai {7:0})  -> SAI",
                     eatDown ? "CO" : "khong", eatUp ? "CO" : "khong", _cfg.EmitKey, fa, ca,
                     eatClick ? "CO" : "khong", holdB, H));
+            return good;
+        }
+
+        // [13] trigger_button (vd F) = chuot phai: tool TAT -> F de qua. Tool BAT: F bi nuot,
+        //      tool bam chuot phai thay (o day F23); F luc ranh = chem, F them luc dang chem
+        //      = nho chem tiep -> V, tool click chem tiep, V - y het chuot phai that.
+        private static bool TriggerButtonTests(int D, int tail)
+        {
+            Bind keep = _cfg.TriggerButton;
+            if (_cfg.TriggerButton.IsNone) _cfg.TriggerButton = Keys.Parse("F");
+            int tb = _cfg.TriggerButton.Vk;
+            int N = Thread.VolatileRead(ref _nextMs);
+            double gap = Math.Max(N, _cfg.BurstMs);
+            _cfg.Chain = ChainMode.Buffer;
+            _cfg.From = StartFrom.Down;
+            _cfg.ClickThrough = true;
+
+            _armed = false;
+            bool off = OnInput(tb, true, Stopwatch.GetTimestamp(), false);
+            off |= OnInput(tb, false, Stopwatch.GetTimestamp(), false);
+            _armed = true;
+
+            ClearFires(); ClearChains();
+            int d0 = _tbDowns, u0 = _tbUps;
+            long t0 = Stopwatch.GetTimestamp();
+            bool e1 = OnInput(tb, true, t0, false);                        // F luc ranh = click phai
+            Thread.Sleep(30);
+            e1 &= OnInput(tb, false, Stopwatch.GetTimestamp(), false);
+            Thread.Sleep(D / 2);
+            bool e2 = OnInput(tb, true, Stopwatch.GetTimestamp(), false);  // F luc dang chem = nho
+            Thread.Sleep(30);
+            e2 &= OnInput(tb, false, Stopwatch.GetTimestamp(), false);
+            Thread.Sleep((int)(2 * (D + gap)) + tail);
+            List<FireRec> f = TakeFires();
+            List<double> c = TakeChains();
+            int downs = _tbDowns - d0, ups = _tbUps - u0;
+            double v1 = f.Count >= 1 ? f[0].DownMs - Ms(t0) : -1;
+            bool good = !off && e1 && e2 && downs == 2 && ups == 2 && f.Count == 2 && c.Count == 1 && Near(v1, D);
+            _cfg.TriggerButton = keep;
+
+            Console.WriteLine(F(" [13] trigger_button = {0} -> {1}", keep.IsNone ? "F (thu)" : keep.Name, _cfg.TriggerKey));
+            Console.WriteLine(good
+                ? F("     tool TAT: F de qua | tool BAT: F bi nuot, tool bam {0} thay ({1} lan xuong/nha) | {2} +{3:0.00}," +
+                    " F them luc chem -> van chem tiep  -> DUNG", _cfg.TriggerKey, downs, _cfg.EmitKey, v1)
+                : F("     tool TAT de qua: {0}   nuot F: {1}/{2}   tool bam {3} {4} xuong / {5} nha (phai 2/2)   {6} {7} lan" +
+                    " o +{8:0.0} (phai 2 o +{9})   tool click chem tiep {10} (phai 1)  -> SAI",
+                    off ? "KHONG" : "co", e1 ? "co" : "KHONG", e2 ? "co" : "KHONG", _cfg.TriggerKey, downs, ups,
+                    _cfg.EmitKey, f.Count, v1, D, c.Count));
+            return good;
+        }
+
+        // [14] auto_key: toggle - an phim, tool tu click ngay roi chem -> V -> chem... ; 2.5 vong
+        //      sau an lai -> xong vong dang chay thi dung (3 vong). hold - giu 2.5 vong roi buong.
+        private static bool AutoTests(int D, int tail)
+        {
+            Bind keepKey = _cfg.AutoKey, keepTb = _cfg.TriggerButton;
+            AutoMode keepMode = _cfg.Auto;
+            if (_cfg.AutoKey.IsNone) _cfg.AutoKey = Keys.Parse("F");
+            _cfg.TriggerButton = new Bind();                 // khong de F vua la auto vua la chuot phai
+            int ak = _cfg.AutoKey.Vk;
+            int N = Thread.VolatileRead(ref _nextMs);
+            double gap = Math.Max(N, _cfg.BurstMs);
+            int cyc = (int)Math.Ceiling(D + gap);
+            _cfg.Chain = ChainMode.Buffer;
+            _cfg.From = StartFrom.Down;
+
+            // toggle
+            _cfg.Auto = AutoMode.Toggle;
+            ClearFires(); ClearChains();
+            long t0 = Stopwatch.GetTimestamp();
+            bool e1 = OnInput(ak, true, t0, false);
+            e1 &= OnInput(ak, false, Stopwatch.GetTimestamp(), false);
+            SleepUntil(Ms(t0) + cyc * 2.5);
+            bool e2 = OnInput(ak, true, Stopwatch.GetTimestamp(), false);
+            e2 &= OnInput(ak, false, Stopwatch.GetTimestamp(), false);
+            Thread.Sleep(cyc + tail);
+            List<FireRec> f = TakeFires();
+            List<double> c = TakeChains();
+            double first = c.Count >= 1 ? c[0] - Ms(t0) : -1;
+            bool tOk = e1 && e2 && c.Count == 3 && f.Count == 3 && first >= 0 && first <= 2.0;
+            int tc = c.Count, tf = f.Count;
+
+            // hold
+            _cfg.Auto = AutoMode.Hold;
+            ClearFires(); ClearChains();
+            t0 = Stopwatch.GetTimestamp();
+            bool h1 = OnInput(ak, true, t0, false);
+            SleepUntil(Ms(t0) + cyc * 2.5);
+            bool h2 = OnInput(ak, false, Stopwatch.GetTimestamp(), false);
+            Thread.Sleep(cyc + tail);
+            f = TakeFires();
+            c = TakeChains();
+            bool hOk = h1 && h2 && c.Count == 3 && f.Count == 3;
+            int hc = c.Count, hf = f.Count;
+
+            _cfg.AutoKey = keepKey;
+            _cfg.TriggerButton = keepTb;
+            _cfg.Auto = keepMode;
+            bool good = tOk && hOk;
+            Console.WriteLine(F(" [14] auto_key = {0}: tu {1} -> {2} -> {1}...", keepKey.IsNone ? "F (thu)" : keepKey.Name,
+                _cfg.TriggerKey, _cfg.EmitKey));
+            Console.WriteLine(good
+                ? F("     toggle: an -> tool click ngay (+{0:0.00} ms), 2.5 vong sau an lai -> xong vong do dung (3 vong) |" +
+                    " hold: giu 2.5 vong -> 3 vong  -> DUNG", first)
+                : F("     toggle: nuot {0}/{1}, tool click {2} lan, {3} {4} lan (phai 3/3), click dau +{5:0.00}" +
+                    "   hold: nuot {6}/{7}, tool click {8}, {3} {9} (phai 3/3)  -> SAI",
+                    e1 ? "co" : "KHONG", e2 ? "co" : "KHONG", tc, _cfg.EmitKey, tf, first,
+                    h1 ? "co" : "KHONG", h2 ? "co" : "KHONG", hc, hf));
             return good;
         }
 

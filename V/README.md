@@ -182,6 +182,15 @@ Console ghi `[nhat dau: delay_first_ms]` hay `[nhat noi: delay_ms]` sau mỗi V,
 
 `chain = hold` thêm một điều: **giữ** chuột phải là chém liên tục, buông tay thì xong vòng đang chạy rồi dừng. Ở chế độ này game chỉ thấy click của tool, kể cả cú đầu.
 
+**AUTO** (`auto_key = F`). Ấn F là tool tự làm cả vòng: click phải → V → click phải → V… liên tục, không cần bấm tay. Nhát đầu dùng `delay_first_ms`, các nhát sau dùng `delay_ms` + `next_ms` như chém tiếp thường (cần `chain = buffer` hoặc `hold`). Tiêu đề cửa sổ hiện `[AUTO]` khi đang chạy.
+
+- `auto_mode = toggle` (mặc định): ấn F để bật, ấn lại để tắt. Tắt thì xong vòng đang chạy là dừng.
+- `auto_mode = hold`: giữ F thì chạy, buông là dừng sau vòng đang chạy.
+- Tự tắt khi: tắt tool (`F8`), rời cửa sổ game, con trỏ ra ngoài cửa sổ game. Quay lại game không tự chạy tiếp.
+- F bị nuốt khi tool BẬT, nên việc F vốn làm trong game không ra; `F8` tắt tool khi cần.
+
+**Một phím = chuột phải** (`trigger_button`, mặc định `NONE`). Khi tool BẬT và đang ở trong game, ấn F y như click chuột phải, giữ F y như giữ chuột phải: tool bấm chuột phải cho game thay bạn, và mọi thứ chạy đúng như chuột phải thật (V tự động, nhớ chém tiếp, `click_through`, giữ). Chuột phải thật vẫn dùng song song được. F bị nuốt nên việc F vốn làm trong game (nhặt đồ, tương tác...) không ra khi tool BẬT; cần thì `F8` tắt tool. `NONE` = tắt.
+
 **Chuột trái = gõ phím V** (`v_button = MOUSE1`). Khi tool BẬT và đang ở trong game, click chuột trái y như bạn gõ V trên bàn phím: game nhận V ngay lúc bạn nhấn, không nhận chuột trái. Mỗi lần nhấn là một cú chạm V: V xuống ngay, tự nhả sau đúng `v_button_ms` (mặc định 40, riêng, không dính `hold_ms`). Giữ chuột trái lâu cũng chỉ ra một V. Spam chuột trái là spam V: hai click cách nhau từ `v_button_ms` trở lên ra hai V riêng. Console in `MOUSE1 -> V (cach lan V truoc .. ms)` mỗi lần, nên thấy được tool có gửi hay không.
 
 Nếu game có **thời gian hồi cho V** (vừa V xong, kể cả V tự động, thì V tiếp theo bị bỏ qua một lúc), click trái cũng bị y như vậy, giống hệt gõ phím V tay. Thử bằng phím V thật cùng nhịp để biết.
@@ -288,6 +297,10 @@ Cầm súng, chuột phải là ngắm. Tool vẫn bấm V sau mỗi lần ngắ
      nhat ban click: V +650.00 | nhat tool click: V +600.00  -> DUNG
  [12] chain = buffer, click_through = true: click roi GIU MOUSE2 ngay
      giu -> vao game ngay (khong nuot), tool khong chen click | chi click -> vao game ngay, tool click lai dung moc, 10.4 ms  -> DUNG
+ [13] trigger_button = F (thu) -> MOUSE2
+     tool TAT: F de qua | tool BAT: F bi nuot, tool bam MOUSE2 thay (2 lan xuong/nha) | V +510.00, F them luc chem -> van chem tiep  -> DUNG
+ [14] auto_key = F: tu MOUSE2 -> V -> MOUSE2...
+     toggle: an -> tool click ngay (+0.02 ms), 2.5 vong sau an lai -> xong vong do dung (3 vong) | hold: giu 2.5 vong -> 3 vong  -> DUNG
 ```
 
 Sai số của tool dưới 1 ms. Sai số còn lại (±1 frame) nằm ở game, xem mục 2.
@@ -324,6 +337,8 @@ Hai tool không giẫm chân nhau:
 | Thông số | Ý nghĩa |
 |---|---|
 | `trigger_key` | Nút bắt đầu đếm giờ. `MOUSE2` = chuột phải. Nhận `MOUSE1..5` hoặc phím. |
+| `trigger_button` | Phím này = `trigger_key` khi tool BẬT (vd `F` = chuột phải): nhấn = click, giữ = giữ. `NONE` = tắt. Mục 5. |
+| `auto_key`, `auto_mode` | Phím AUTO: tool tự chém → V → chém… `toggle` = ấn bật/ấn tắt, `hold` = giữ thì chạy. `NONE` = tắt. Mục 5. |
 | `start_from` | `down` = từ lúc nhấn, `up` = từ lúc nhả. Mục 5. |
 | `delay_ms` | **Thông số chính.** Chờ bao lâu rồi mới bấm V. = thời gian chém + ~1 frame. |
 | `click_through` | `buffer`: `true` = chuột phải trong lúc vòng chạy vào game ngay (giữ là giữ ngay); `false` = tool nuốt tới mốc chém tiếp. Mục 5. |
