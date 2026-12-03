@@ -239,6 +239,30 @@ namespace VAssist
         // Nang do phan giai timer he thong len 1 ms - bat buoc neu muon dem gio chinh xac.
         [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint uPeriod);
         [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint uPeriod);
+
+        // Windows 10/11 "power throttling": tien trinh chay NEN (luc choi thi tool luon o
+        // nen, game o truoc) co the bi ha toc do va bi bo qua timeBeginPeriod -> hen gio
+        // tre them vai ms. Xin khong bi ap dung.
+        public const int ProcessPowerThrottling = 4;
+        public const uint PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
+        public const uint PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+        public const uint PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = 0x4;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PROCESS_POWER_THROTTLING_STATE
+        {
+            public uint Version;
+            public uint ControlMask;
+            public uint StateMask;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetProcessInformation(IntPtr hProcess, int infoClass,
+            ref PROCESS_POWER_THROTTLING_STATE info, int size);
+
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr GetCurrentProcess();
     }
 
     // =========================================================================
@@ -793,6 +817,7 @@ namespace VAssist
         // --- Chain: tool tu bam trigger_key (chuot phai) de chem tiep.
         private static IPress _trig;
         private static int _trigHeld;             // 1 = tool dang giu trigger_key (Interlocked) -> phai nha khi thoat
+        private static string _hardened = "";     // ket qua HardenTiming() de in ra
 
         // --- Lich: hook ghi vao, thread ban doc ra. Moi thay doi deu tang _seq,
         //     nen thread ban chi can so _seq la biet co gi moi hay khong.
@@ -896,6 +921,7 @@ namespace VAssist
             _emit = new KeyEmitter(_cfg.EmitKey, _cfg.SendMode);
             _trig = _cfg.TriggerKey.IsMouse ? (IPress)new MouseEmitter(_cfg.TriggerKey.Code)
                                             : new KeyEmitter(_cfg.TriggerKey, _cfg.SendMode);
+            _hardened = HardenTiming();
             Banner();
             Preflight();
             Warmup();
@@ -1021,6 +1047,40 @@ namespace VAssist
                         (_cfg.SaveTuning ? "   (da luu vao config)" : "   (CHUA luu: save_tuning = false)"));
             Log.Flush(1000);
             return 0;
+        }
+
+        // Luc choi, tool luon chay NEN. Windows co the coi no la tien trinh nen de tiet
+        // kiem dien: ha toc do, lam tho hen gio (bo qua timeBeginPeriod) -> V tre them vai
+        // ms, nhat la laptop chay pin. Xin khong bi ap dung, va nang uu tien len mot bac
+        // de game an het CPU thi tool van duoc chay dung luc. Windows cu khong co thi thoi.
+        // Tra ve mo ta de in ra banner.
+        private static string HardenTiming()
+        {
+            string throttle;
+            var st = new Native.PROCESS_POWER_THROTTLING_STATE();
+            st.Version = Native.PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+            st.ControlMask = Native.PROCESS_POWER_THROTTLING_EXECUTION_SPEED |
+                             Native.PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+            st.StateMask = 0;                    // 0 = TAT ca hai: khong ha toc do, khong bo qua hen gio
+            int size = Marshal.SizeOf(typeof(Native.PROCESS_POWER_THROTTLING_STATE));
+            try
+            {
+                if (Native.SetProcessInformation(Native.GetCurrentProcess(), Native.ProcessPowerThrottling, ref st, size))
+                    throttle = "khong bi Windows ha toc do / lam tho hen gio khi chay nen";
+                else
+                {
+                    // Windows 10 chua co co IGNORE_TIMER_RESOLUTION -> chi xin phan toc do.
+                    st.ControlMask = Native.PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+                    throttle = Native.SetProcessInformation(Native.GetCurrentProcess(), Native.ProcessPowerThrottling, ref st, size)
+                        ? "khong bi Windows ha toc do khi chay nen"
+                        : "Windows khong cho tat tiet kiem dien (ban cu?) - van chay";
+                }
+            }
+            catch (EntryPointNotFoundException) { throttle = "Windows qua cu, bo qua"; }
+
+            try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.AboveNormal; }
+            catch { }
+            return throttle + ", uu tien AboveNormal";
         }
 
         // Bien dich (JIT) san cac ham nam tren duong ban: lan goi dau tien cua mot ham
@@ -1958,6 +2018,7 @@ namespace VAssist
             Console.WriteLine("================================================================");
             Console.WriteLine(" config   : " + _cfgPath + (File.Exists(_cfgPath) ? "" : "  (khong thay -> dung mac dinh)"));
             Console.WriteLine(" quyen    : " + (IsElevated() ? "Administrator" : "nguoi dung thuong"));
+            Console.WriteLine(" chay nen : " + _hardened);
             Console.WriteLine("----------------------------------------------------------------");
             Console.WriteLine(F(" lich     : {0} {1}  --( {2} ms )-->  {3} xuong, giu {4:0} ms, nha{5}",
                 _cfg.TriggerKey, _cfg.From == StartFrom.Down ? "xuong" : "nha ra", d, _cfg.EmitKey, _cfg.HoldMs,
@@ -2345,6 +2406,7 @@ namespace VAssist
             Console.WriteLine(" phim     : F24 - vo hai, khong ung dung nao dung");
             Console.WriteLine(" click    : self-test tu goi vao bo lich - khong hook, khong dung chuot that");
             Console.WriteLine(" chain    : tool bam F23 thay cho cu click chem tiep (" + _cfg.TriggerKey + ")");
+            Console.WriteLine(" chay nen : " + HardenTiming());
             Console.WriteLine("----------------------------------------------------------------");
 
             _record = true;

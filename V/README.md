@@ -73,6 +73,27 @@ Hai điều rút ra:
 
 `hold_ms` cũng phải dài hơn 1 frame, vì cùng lý do như ở BhopAssist: game Unity đọc `Input.GetKey` một lần mỗi frame, bấm xuống rồi nhả gọn giữa hai frame là game không hề biết. Mặc định 50 ms an toàn tới 20 fps.
 
+### Yếu tố bên ngoài: fps và những thứ khác
+
+Đồng hồ của tool không phụ thuộc fps (lệch dưới 0.1 ms, đo bằng `--selftest`). Nhưng game chỉ nhìn input mỗi frame, nên **fps quyết định `delay_ms` phải dư bao nhiêu**. Ví dụ nhát chém 590 ms, `--probe` cho:
+
+| fps game | `delay_ms` an toàn nhỏ nhất | Đặt 610 thì V đến sớm |
+|---|---|---|
+| 144 | chém + 8 ms | 0 % |
+| 60 | chém + 18 ms | 0 % |
+| 40 | chém + 28 ms | 2.8 % |
+| 30 | chém + 36 ms | 8.8 % |
+
+Tune `delay_ms` (và `next_ms`) **lúc fps thấp nhất** (trận đông, hiệu ứng nhiều), không phải lúc đứng một mình fps cao. Hoặc tune xong thì cộng thêm khoảng 1 frame ở fps thấp nhất của bạn. Thử con số của bạn: `VAssist.exe --probe <fps thấp nhất> <ms nhát chém>`.
+
+| Yếu tố | Ảnh hưởng | Làm gì |
+|---|---|---|
+| fps tụt | V rơi vào frame cuối nhát chém, thỉnh thoảng bị nuốt | Như trên |
+| Giật khung hình lớn (> 50 ms) | Cú bấm 50 ms có thể lọt giữa hai frame | Hiếm; tăng `hold_ms` nếu máy hay giật |
+| Buff tốc độ đánh, đổi loại dao, game cập nhật | Nhát chém dài/ngắn đi, `delay_ms` không còn đúng | Tune lại cho từng dao |
+| Ping (nếu game chờ server mới khoá/gỡ khoá) | Nhát chém bắt đầu trễ theo ping, V thành sớm | Ping cao mà V hỏng thì cộng thêm ms |
+| Windows tiết kiệm điện khi tool chạy nền | Hẹn giờ thô đi, V trễ thêm vài ms | Tool tự xin tắt cho mình lúc mở, kèm ưu tiên AboveNormal (dòng `chay nen` ở banner) |
+
 ---
 
 ## 3. Tìm `delay_ms` — tune ngay trong game
