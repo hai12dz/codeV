@@ -415,6 +415,7 @@ namespace VAssist
 
         public Bind EmitKey;           // V
         public double HoldMs;
+        public double ResumeMs;        // AUTO: ban buong chuot phai -> cho bao lau roi tool click lai
         public int PressCount;
         public double PressGapMs;
         public string SendMode;        // scancode | vk | both
@@ -483,6 +484,9 @@ namespace VAssist
             if (c.EmitKey.Kind != BindKind.Key)
                 throw new FormatException("emit_key phai la phim ban phim (vd V), khong phai nut chuot / NONE.");
             c.HoldMs = Clamp(Num(raw, "hold_ms", 50), 1, 1000);
+            // Khong co dong resume_ms (config cu) -> giu hanh vi cu: cho hold_ms.
+            double rs = Num(raw, "resume_ms", -1);
+            c.ResumeMs = rs < 0 ? c.HoldMs : Clamp(rs, 0, 1000);
             c.PressCount = (int)Clamp(Num(raw, "press_count", 1), 1, 10);
             c.PressGapMs = Clamp(Num(raw, "press_gap_ms", 50), 1, 1000);
             c.SendMode = Str(raw, "send_mode", "scancode").ToLowerInvariant();
@@ -1442,8 +1446,7 @@ namespace VAssist
                         else if (_trigMirror == Mirror.Sending) _trigMirror = Mirror.Release;   // thread ban tu nha
                     }
                     // AUTO dang nhuong cho cu giu cua ban (vong da dung) -> ban buong: chay tiep
-                    // NGAY - chi cho hold_ms cho game thay nha (WAIT_RESUME) roi tool click, tinh
-                    // la nhat mo dau.
+                    // NGAY - chi cho resume_ms (WAIT_RESUME) roi tool click, tinh la nhat mo dau.
                     if (_autoOn && !_cycleOpen)
                     {
                         _cycleOpen = true;
@@ -1907,7 +1910,7 @@ namespace VAssist
                     if (!has)
                     {
                         // Chain: V da bam xong. Cho toi V + next_ms roi moi quyet dinh chem tiep.
-                        // AUTO chay tiep sau khi ban buong: chi cho hold_ms (vua du game thay nha).
+                        // AUTO chay tiep sau khi ban buong: chi cho resume_ms (0 = click ngay).
                         if (!nextNow && !WaitUntil(vts, seq, resume ? WAIT_RESUME : WAIT_NEXT)) continue;
                         ChainStep(seq, nextNow ? double.NaN : Ms(vts));
                         continue;
@@ -1957,9 +1960,10 @@ namespace VAssist
         // Ngu toi moc. Tra ve false neu giua chung co click moi hoac bi huy.
         // Moc tinh lai moi vong vi delay_ms / delay_first_ms / next_ms co the vua bi tune
         // nong. Ngu dai bang WaitOne (click moi danh thuc ngay), 2 ms cuoi spin cho chinh xac.
-        //  WAIT_RESUME: AUTO chay tiep sau khi ban buong chuot phai - tool click lai NGAY, chi
-        //  cho hold_ms: nhan lai ngay sat lan nha thi ca hai roi vao cung mot frame, game thay
-        //  chuot phai giu lien mot mach -> cu click cua tool mat tac dung.
+        //  WAIT_RESUME: AUTO chay tiep sau khi ban buong chuot phai - tool click lai sau
+        //  resume_ms. 0 = ngay sat lan nha: ca hai roi vao cung mot frame. Game bat su kien
+        //  "vua nhan" (GetMouseButtonDown) van thay cu click moi; game chi doc trang thai giu
+        //  thi thay chuot phai giu lien mot mach -> cu click mat tac dung, khi do dat ~1 frame.
         private const int WAIT_V = 0, WAIT_FIRST = 1, WAIT_NEXT = 2, WAIT_RESUME = 3;
 
         private static bool WaitUntil(long baseTs, int seq, int kind)
@@ -1968,7 +1972,7 @@ namespace VAssist
             {
                 if (_seq != seq) return false;
                 double add = kind == WAIT_NEXT ? Thread.VolatileRead(ref _nextMs)
-                           : kind == WAIT_RESUME ? _cfg.HoldMs
+                           : kind == WAIT_RESUME ? _cfg.ResumeMs
                            : DelayFor(kind == WAIT_FIRST);
                 double rem = Ms(baseTs) + add - NowMs();
                 if (rem <= 0) return true;
@@ -3504,8 +3508,8 @@ namespace VAssist
         // [15] AUTO dang chay + chuot phai that = nhu khong co tool. Click nhanh: AUTO chay tiep
         //      nhu khong co gi. GIU tu truoc luc V: bo V nhat do, khong click toi khi buong. GIU
         //      tu trong khe next_ms: khong click. Nhan DUNG luc tool dang giu chuot phai cua cu
-        //      click: tool khong nha (cu giu la cua ban). Buong: tool click lai ngay (chi cho
-        //      hold_ms cho game thay nha), nhat do la nhat mo dau (delay_first_ms). Moi cu nhan /
+        //      click: tool khong nha (cu giu la cua ban). Buong: tool click lai sau resume_ms
+        //      (0 = ngay), nhat do la nhat mo dau (delay_first_ms). Moi cu nhan /
         //      nha deu vao game (khong nuot).
         private static bool AutoHoldTests(int D, int tail)
         {
@@ -3524,7 +3528,8 @@ namespace VAssist
             int D1 = D + 40;                         // nhat mo dau khac nhat noi -> thay ro chay tiep dung delay_first_ms
             Interlocked.Exchange(ref _nextMs, N);
             Interlocked.Exchange(ref _delayFirstMs, D1);
-            double H = _cfg.HoldMs;
+            double H = _cfg.HoldMs;           // do dai cu click cua tool
+            double R = _cfg.ResumeMs;         // buong chuot phai -> tool click lai sau chung nay
             double gap = Math.Max(N, _cfg.BurstMs);
 
             ClearFires(); ClearChains(); ClearTrigUps();
@@ -3549,7 +3554,7 @@ namespace VAssist
             double r1 = Ms(ts);
 
             // C) GIU tu trong khe next_ms (V da bam, tool chua click)
-            double v3 = r1 + H + D1;
+            double v3 = r1 + R + D1;
             SleepUntil(v3 + N / 2.0);
             double pC = NowMs();
             eat |= OnTrigger(true, Stopwatch.GetTimestamp());
@@ -3559,7 +3564,7 @@ namespace VAssist
             double r2 = Ms(ts);
 
             // D) nhan DUNG luc tool dang giu chuot phai cua cu click chem tiep
-            double c5 = r2 + H + D1 + gap;
+            double c5 = r2 + R + D1 + gap;
             SleepUntil(c5 - 15);
             while (Thread.VolatileRead(ref _trigHeld) == 0 && NowMs() < c5 + 60) Thread.SpinWait(20);
             double pD = NowMs();
@@ -3570,7 +3575,7 @@ namespace VAssist
             double r3 = Ms(ts);
 
             // E) tat AUTO giua nhat chay tiep -> xong nhat do la dung
-            double c6 = r3 + H;
+            double c6 = r3 + R;
             SleepUntil(c6 + D / 2.0);
             bool eF2 = OnInput(ak, true, Stopwatch.GetTimestamp(), false);
             eF2 &= OnInput(ak, false, Stopwatch.GetTimestamp(), false);
@@ -3588,11 +3593,11 @@ namespace VAssist
             if (counts)
             {
                 okA = Near(f[0].DownMs - c[0], D1) && Near(c[1] - f[0].DownMs, gap);
-                okB = c[2] > r1 && f[1].DownMs > r1 && Near(c[2] - r1, H) && Near(f[1].DownMs - c[2], D1);
-                okC = pC > f[1].DownMs && Near(c[3] - r2, H) && Near(f[2].DownMs - c[3], D1);
+                okB = c[2] >= r1 && f[1].DownMs > r1 && Near(c[2] - r1, R) && Near(f[1].DownMs - c[2], D1);
+                okC = pC > f[1].DownMs && Near(c[3] - r2, R) && Near(f[2].DownMs - c[3], D1);
                 bool noUp = true;
                 foreach (double x in u) if (x > c[4] && x < r3) noUp = false;
-                okD = pD >= c[4] && pD <= c[4] + H && noUp && Near(c[5] - r3, H) && Near(f[3].DownMs - c[5], D1);
+                okD = pD >= c[4] && pD <= c[4] + H && noUp && Near(c[5] - r3, R) && Near(f[3].DownMs - c[5], D1);
             }
             bool good = counts && !eat && eF1 && eF2 && autoOff && stuck == 0 && okA && okB && okC && okD;
 
@@ -3605,7 +3610,7 @@ namespace VAssist
             Console.WriteLine(F(" [15] AUTO dang chay + {0} that: nhu khong co tool", _cfg.TriggerKey));
             Console.WriteLine(good
                 ? F("     click nhanh -> AUTO van {0} +{1:0.00} | giu truoc {0}: bo {0}, khong click | giu sau {0}: khong click |" +
-                    " nhan luc tool dang click: tool khong nha | buong -> tool click ngay +{2:0.00} (hold_ms), {0} +{3:0.00} (nhat dau) | khong nuot  -> DUNG",
+                    " nhan luc tool dang click: tool khong nha | buong -> tool click +{2:0.00} (resume_ms), {0} +{3:0.00} (nhat dau) | khong nuot  -> DUNG",
                     _cfg.EmitKey, f[0].DownMs - c[0], c[2] - r1, f[1].DownMs - c[2])
                 : F("     tool click {0} (phai 6), {1} {2} (phai 4), tool nha {3} (phai 5), nuot {4}, AUTO tat {5}, ket {6}{7}  -> SAI",
                     c.Count, _cfg.EmitKey, f.Count, u.Count, eat ? "CO" : "khong", autoOff ? "co" : "KHONG", stuck,
